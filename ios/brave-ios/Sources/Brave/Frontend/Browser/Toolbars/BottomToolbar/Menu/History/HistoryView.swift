@@ -181,17 +181,20 @@ struct HistoryView: View {
                     Label(Strings.shareLinkActionTitle, systemImage: "square.and.arrow.up")
                   }
                 }
-                Section {
-                  Button(role: .destructive) {
-                    withAnimation {
-                      model.delete(nodes: [node])
+                if model.isDeletionAllowed {
+                  Section {
+                    Button(role: .destructive) {
+                      withAnimation {
+                        model.delete(nodes: [node])
+                      }
+                    } label: {
+                      Label(Strings.History.deleteFromHistory, braveSystemImage: "leo.trash")
                     }
-                  } label: {
-                    Label(Strings.History.deleteFromHistory, braveSystemImage: "leo.trash")
                   }
                 }
               }
             }
+            .deleteDisabled(!model.isDeletionAllowed)
             .onDelete { indexSet in
               withAnimation {
                 self.delete(indexSet, in: section)
@@ -235,6 +238,7 @@ struct HistoryView: View {
             }
             .labelStyle(.iconOnly)
           }
+          .disabled(!model.isDeletionAllowed)
         }
       }
       .alert(isPresented: $deleteAllAlertPresented) {
