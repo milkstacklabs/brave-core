@@ -6,9 +6,41 @@
 #ifndef BRAVE_CHROMIUM_SRC_CONTENT_PUBLIC_BROWSER_BROWSER_CONTEXT_H_
 #define BRAVE_CHROMIUM_SRC_CONTENT_PUBLIC_BROWSER_BROWSER_CONTEXT_H_
 
+#include <string>
+#include <optional>
+
+#include "base/functional/callback_forward.h"
+#include "base/files/file_path.h"
+
+namespace content {
+namespace vpn_route {
+struct RouteProfile;
+}  // namespace vpn_route
+
+using VpnRouteCompletionCallback =
+    base::OnceCallback<void(bool success, std::string error)>;
+}  // namespace content
+
 #define IsOffTheRecord                \
   IsTor() const;                      \
   virtual bool IsAIChatAgent() const; \
+  void StartVpnRoute(vpn_route::RouteProfile profile, \
+                     VpnRouteCompletionCallback callback); \
+  void StopVpnRoute(std::string route_id, \
+                    VpnRouteCompletionCallback callback); \
+  void AssignVpnRouteToTab(int root_frame_tree_node_id, \
+                           std::string route_id); \
+  void ClearVpnRouteFromTab(int root_frame_tree_node_id); \
+  void SetVpnDestinationRoute(std::string host, std::string route_id); \
+  std::optional<std::string> GetVpnRouteForNavigation( \
+      int root_frame_tree_node_id, const std::string& host, \
+      bool is_top_level) const; \
+  std::optional<std::string> GetVpnRoutePartitionNameForNavigation( \
+      int root_frame_tree_node_id, const std::string& host, \
+      bool is_top_level); \
+  bool IsVpnRoutePartitionPath(const base::FilePath& relative_path) const; \
+  std::optional<std::string> GetVpnRouteForPartitionPath( \
+      const base::FilePath& relative_path) const; \
   virtual bool IsOffTheRecord
 #include <content/public/browser/browser_context.h>  // IWYU pragma: export
 

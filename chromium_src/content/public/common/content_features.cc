@@ -11,5 +11,6 @@ namespace features {
 // this feature, the experimental web platform features flag should be set,
 // or the site should obtain an Origin Trial token.
 BASE_FEATURE(kIdleDetection, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kPerTabVpnRoutingDev, base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace features

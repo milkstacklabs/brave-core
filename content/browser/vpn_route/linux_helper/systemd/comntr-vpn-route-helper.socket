@@ -1,0 +1,10 @@
+[Unit]
+Description=Comntr per-route VPN helper socket
+[Socket]
+ListenStream=/run/comntr-vpn-route.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=chromium-vpn
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

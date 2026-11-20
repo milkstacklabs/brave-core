@@ -1,0 +1,27 @@
+[Unit]
+Description=Comntr per-route VPN namespace helper
+Requires=comntr-vpn-route-helper.socket
+After=network-pre.target
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/comntr/vpn-route-helper.conf
+ExecStart=/usr/libexec/comntr-vpn-route-helper
+ExecStopPost=/usr/libexec/comntr-vpn-route-helper --cleanup
+Restart=on-failure
+RestartSec=1
+RuntimeDirectory=netns comntr-vpn-route
+RuntimeDirectoryMode=0700
+KillMode=control-group
+TimeoutStopSec=10
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/comntr-vpn-route /run/netns /proc/sys/net/ipv4
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+[Install]
+WantedBy=multi-user.target

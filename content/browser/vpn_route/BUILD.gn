@@ -1,0 +1,32 @@
+# Copyright (c) 2026 The Brave Authors. All rights reserved.
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this file,
+# You can obtain one at https://mozilla.org/MPL/2.0/.
+
+source_set("unit_tests") {
+  testonly = true
+
+  if (is_component_build) {
+    check_includes = false
+  }
+
+  sources = [
+    "browser_context_route_owner_unittest.cc",
+    "route_manager_unittest.cc",
+    "vpn_route_navigation_throttle_unittest.cc",
+  ]
+  if (is_linux) {
+    sources += [ "linux_route_adapters_unittest.cc" ]
+  }
+
+  deps = [
+    "//base",
+    "//base/test:test_support",
+    "//content/browser:for_content_tests",
+    "//content/public/common",
+    "//content/test:test_support",
+    "//net",
+    "//testing/gtest",
+    "//testing/gmock",
+  ]
+}

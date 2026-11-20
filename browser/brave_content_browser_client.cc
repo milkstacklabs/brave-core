@@ -6,6 +6,7 @@
 #include "brave/browser/brave_content_browser_client.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -99,6 +100,9 @@
 #include "brave/components/speedreader/common/buildflags/buildflags.h"
 #include "brave/components/tor/buildflags/buildflags.h"
 #include "brave/components/traffic_control/buildflags/buildflags.h"
+#include "brave/content/browser/vpn_route/route_manager.h"
+#include "brave/content/browser/vpn_route/vpn_route_navigation_throttle.h"
+#include "brave/content/browser/vpn_route/vpn_route_network_context.h"
 #include "brave/components/translate/core/common/brave_translate_switches.h"
 #include "brave/components/url_sanitizer/core/browser/url_sanitizer_service.h"
 #include "brave/grit/brave_generated_resources.h"
@@ -128,13 +132,16 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/browser_url_handler.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
-#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/service_worker_version_base_info.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_ui_browser_interface_broker_registry.h"
@@ -399,6 +406,40 @@ using extensions::ChromeContentBrowserClientExtensionsPart;
 #endif
 
 namespace {
+
+bool IsVpnRouteProtectedFrame(content::RenderFrameHost* frame,
+                              const GURL& request_url) {
+  if (!frame) {
+    return false;
+  }
+  const content::StoragePartitionConfig& partition_config =
+      frame->GetStoragePartition()->GetConfig();
+  if (partition_config.partition_domain() ==
+      content::vpn_route::kVpnRoutePartitionDomain) {
+    return true;
+  }
+  content::RenderFrameHost* main_frame = frame->GetMainFrame();
+  return frame->GetBrowserContext()->GetVpnRouteForNavigation(
+             main_frame->GetFrameTreeNodeId().GetUnsafeValue(),
+             std::string(request_url.host()),
+             frame->GetParent() == nullptr)
+      .has_value();
+}
+
+bool IsVpnRouteDestination(content::BrowserContext* browser_context,
+                           const GURL& request_url) {
+  return browser_context &&
+         browser_context->GetVpnRouteForNavigation(
+             /*root_frame_tree_node_id=*/-1, std::string(request_url.host()),
+             /*is_top_level=*/true)
+             .has_value();
+}
+
+bool IsVpnRoutePartition(content::StoragePartition* partition) {
+  return partition &&
+         partition->GetConfig().partition_domain() ==
+             content::vpn_route::kVpnRoutePartitionDomain;
+}
 
 void BindCosmeticFiltersResourcesOnTaskRunner(
     mojo::PendingReceiver<cosmetic_filters::mojom::CosmeticFiltersResources>
@@ -1440,6 +1481,25 @@ void BraveContentBrowserClient::WillCreateWebTransport(
     mojo::PendingRemote<network::mojom::WebTransportHandshakeClient>
         handshake_client,
     WillCreateWebTransportCallback callback) {
+  content::RenderFrameHost* frame =
+      content::RenderFrameHost::FromID(process_id, frame_routing_id);
+  if (IsVpnRouteProtectedFrame(frame, url)) {
+    auto error = network::mojom::WebTransportError::New();
+    error->net_error = net::ERR_BLOCKED_BY_CLIENT;
+    std::move(callback).Run(std::move(handshake_client), std::move(error));
+    return;
+  }
+  if (!frame) {
+    if (auto* process = content::RenderProcessHost::FromID(process_id);
+        process &&
+        (IsVpnRoutePartition(process->GetStoragePartition()) ||
+         IsVpnRouteDestination(process->GetBrowserContext(), url))) {
+      auto error = network::mojom::WebTransportError::New();
+      error->net_error = net::ERR_BLOCKED_BY_CLIENT;
+      std::move(callback).Run(std::move(handshake_client), std::move(error));
+      return;
+    }
+  }
   if (auto* render_process_host =
           content::RenderProcessHost::FromID(process_id)) {
     if (ShouldBlockOnionRequest(render_process_host->GetBrowserContext(),
@@ -1471,6 +1531,22 @@ void BraveContentBrowserClient::ConfigureNetworkContextParams(
   network_context_params->tor_mode = context->IsTor()
                                          ? network::mojom::TorMode::kEnabled
                                          : network::mojom::TorMode::kDisabled;
+
+  // NetworkContexts are partition-owned. Only the dedicated VPN partition
+  // namespace receives a route proxy; missing/stale mappings deliberately
+  // receive an unreachable proxy instead of the profile's ordinary settings.
+  if (context->IsVpnRoutePartitionPath(relative_partition_path)) {
+    std::optional<content::vpn_route::GatewayConfig> gateway;
+    const auto route_id =
+        context->GetVpnRouteForPartitionPath(relative_partition_path);
+    if (route_id) {
+      gateway =
+          content::vpn_route::RouteManager::GetReadyGatewayForNetworkContext(
+              reinterpret_cast<std::uintptr_t>(context), *route_id);
+    }
+    content::vpn_route::ConfigureVpnRouteNetworkContext(
+        gateway, network_context_params);
+  }
 }
 
 template <template <typename> class T>
@@ -1523,6 +1599,20 @@ void BraveContentBrowserClient::CreateWebSocketWithFrameId(
     }
     browser_context = process->GetBrowserContext();
     request_initiator = initiator_origin;
+    if (IsVpnRoutePartition(process->GetStoragePartition()) ||
+        IsVpnRouteDestination(browser_context, url)) {
+      mojo::Remote<network::mojom::WebSocketHandshakeClient> client(
+          std::move(handshake_client));
+      client->OnFailure(std::string(), net::ERR_BLOCKED_BY_CLIENT, 0);
+      return;
+    }
+  }
+
+  if (IsVpnRouteProtectedFrame(frame, url)) {
+    mojo::Remote<network::mojom::WebSocketHandshakeClient> client(
+        std::move(handshake_client));
+    client->OnFailure(std::string(), net::ERR_BLOCKED_BY_CLIENT, 0);
+    return;
   }
 
   if (ShouldBlockOnionRequest(browser_context, url)) {
@@ -1658,6 +1748,7 @@ bool BraveContentBrowserClient::HandleURLOverrideRewrite(
 
 void BraveContentBrowserClient::CreateThrottlesForNavigation(
     content::NavigationThrottleRegistry& registry) {
+  content::vpn_route::VpnRouteNavigationThrottle::MaybeCreateAndAdd(registry);
 #if BUILDFLAG(ENABLE_BRAVE_REWARDS)
   // inserting the navigation throttle at the fist position before any java
   // navigation happens

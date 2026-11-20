@@ -11,6 +11,7 @@
 namespace features {
 
 CONTENT_EXPORT BASE_DECLARE_FEATURE(kIdleDetection);
+CONTENT_EXPORT BASE_DECLARE_FEATURE(kPerTabVpnRoutingDev);
 
 }  // namespace features
 

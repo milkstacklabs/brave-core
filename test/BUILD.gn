@@ -424,6 +424,8 @@ test("brave_unit_tests") {
     ]
   }
 
+  deps += [ "//brave/content/browser/vpn_route:unit_tests" ]
+
   if (enable_print_preview) {
     deps += [ "//brave/browser/screenshot:unit_tests" ]
   }

@@ -3,9 +3,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include "content/browser/renderer_host/navigation_request.h"
+
+#include <string>
+
+#define GetUrlInfo GetUrlInfo_ChromiumImpl
+
 #include "build/build_config.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
+#include "brave/content/browser/vpn_route/route_manager.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -35,7 +43,37 @@ GURL GetTopDocumentGURL(content::FrameTreeNode* frame_tree_node) {
 
 #include <content/browser/renderer_host/navigation_request.cc>
 
+#undef GetUrlInfo
+
 namespace content {
+
+UrlInfo NavigationRequest::GetUrlInfo() {
+  UrlInfo url_info = GetUrlInfo_ChromiumImpl();
+  BrowserContext* browser_context =
+      frame_tree_node_->navigator().controller().GetBrowserContext();
+
+  // Preserve Tor's existing context, and do not override an explicit
+  // partition selected by Containers or Chromium for a fixed-partition frame.
+  // Those policy conflicts remain blocked by VpnRouteFailClosedThrottle.
+  if (browser_context->IsTor() ||
+      url_info.storage_partition_config.has_value()) {
+    return url_info;
+  }
+
+  FrameTreeNode* root = frame_tree_node_->frame_tree().root();
+  const int root_frame_tree_node_id =
+      root->frame_tree_node_id().GetUnsafeValue();
+  auto partition_name =
+      browser_context->GetVpnRoutePartitionNameForNavigation(
+          root_frame_tree_node_id, std::string(GetURL().host()),
+          frame_tree_node_->IsOutermostMainFrame());
+  if (partition_name) {
+    url_info.storage_partition_config = StoragePartitionConfig::Create(
+        browser_context, vpn_route::kVpnRoutePartitionDomain, *partition_name,
+        /*in_memory=*/true);
+  }
+  return url_info;
+}
 
 bool NavigationHandle::HasBypassRedirectChecksForNextRedirect(
     FrameTreeNodeId frame_tree_node_id,
