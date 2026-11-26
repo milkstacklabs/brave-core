@@ -358,6 +358,14 @@ std::optional<std::string> BrowserContext::GetVpnRouteForNavigation(
   return std::nullopt;
 }
 
+bool BrowserContext::IsVpnRouteReadyForNavigation(
+    const std::string& route_id) const {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  return vpn_route::RouteManager::GetReadyGatewayForNetworkContext(
+             reinterpret_cast<std::uintptr_t>(this), route_id)
+      .has_value();
+}
+
 std::optional<std::string>
 BrowserContext::GetVpnRoutePartitionNameForNavigation(
     int root_frame_tree_node_id,

@@ -168,6 +168,15 @@ bool RouteManager::StartRoute(const RouteProfile& profile, std::string* error) {
                error);
     return false;
   }
+  if (!gateway_->VerifyReadiness(profile.route_id, profile, tunnel_handle,
+                                 gateway_config, error)) {
+    if (error->empty()) {
+      *error = "Route readiness verification failed";
+    }
+    FailClosed(profile.route_id, tunnel_handle, /*gateway_started=*/true,
+               error);
+    return false;
+  }
 
   routes_[profile.route_id].gateway = std::move(gateway_config);
   routes_[profile.route_id].state = RouteState::kReady;

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/test/scoped_feature_list.h"
+#include "base/time/time.h"
 #include "brave/content/browser/vpn_route/linux_route_helper_client.h"
 #include "brave/content/browser/vpn_route/linux_wireguard_leak_protection.h"
 #include "brave/content/browser/vpn_route/linux_wireguard_route_gateway.h"
@@ -61,9 +62,21 @@ struct FakeHelperState {
       }
       response->Set("ok", true);
       response->Set("tunnel_handle", "handle-" + *route_id);
+      response->Set("lifecycle_token", "lifecycle-" + *route_id);
       return true;
     }
-    if (*op == "block") {
+    if (*op == "verify_handshake") {
+      const std::string* handle = request.FindString("tunnel_handle");
+      const std::string* token = request.FindString("lifecycle_token");
+      if (request.FindInt("version") != 2 || !routes.contains(*route_id) ||
+          !handle || *handle != "handle-" + *route_id || !token ||
+          *token != "lifecycle-" + *route_id ||
+          !gateway_started.contains(*route_id) ||
+          !bound.contains(*route_id) || !allowed.contains(*route_id)) {
+        return Error(error, "invalid handshake request");
+      }
+      response->Set("handshake_verified", handshake_verified);
+    } else if (*op == "block") {
       if (!routes.contains(*route_id)) {
         return Error(error, "route not managed");
       }
@@ -72,22 +85,29 @@ struct FakeHelperState {
       }
       blocked.insert(*route_id);
       deny_by_default.insert(*route_id);
+      bound.erase(*route_id);
       allowed.erase(*route_id);
     } else if (*op == "gateway_start") {
       if (!routes.contains(*route_id) || fail_gateway_start) {
         return Error(error, "gateway start failed");
       }
+      gateway_started.insert(*route_id);
       response->Set("endpoint", "socks5://10.192.0.2:1080");
       response->Set("remote_dns", true);
     } else if (*op == "gateway_stop") {
       if (!routes.contains(*route_id) || fail_gateway_stop) {
         return Error(error, "gateway stop failed");
       }
+      gateway_started.erase(*route_id);
+      bound.erase(*route_id);
+      allowed.erase(*route_id);
     } else if (*op == "bind" || *op == "allow") {
       if (!routes.contains(*route_id)) {
         return Error(error, "route not managed");
       }
-      if (*op == "allow") {
+      if (*op == "bind") {
+        bound.insert(*route_id);
+      } else {
         deny_by_default.erase(*route_id);
         allowed.insert(*route_id);
       }
@@ -97,6 +117,8 @@ struct FakeHelperState {
       }
       routes.erase(*route_id);
       blocked.erase(*route_id);
+      gateway_started.erase(*route_id);
+      bound.erase(*route_id);
       deny_by_default.erase(*route_id);
       allowed.erase(*route_id);
     } else {
@@ -116,12 +138,15 @@ struct FakeHelperState {
   std::set<std::string, std::less<>> blocked;
   std::set<std::string, std::less<>> deny_by_default;
   std::set<std::string, std::less<>> allowed;
+  std::set<std::string, std::less<>> bound;
+  std::set<std::string, std::less<>> gateway_started;
   std::vector<std::pair<std::string, std::string>> calls;
   bool fail_connect_after_create = false;
   bool fail_disconnect = false;
   bool fail_gateway_start = false;
   bool fail_gateway_stop = false;
   bool fail_block = false;
+  bool handshake_verified = true;
 };
 
 class FakeHelper final : public LinuxRouteHelperClient {
@@ -206,7 +231,7 @@ TEST(LinuxRouteAdaptersTest, RejectsIncompatibleRouteIdsAndProfiles) {
 }
 
 TEST(LinuxRouteAdaptersTest,
-     UnverifiedTunnelIsNeverReportedConnectedAndCleansOwnedRoute) {
+     TunnelSetupTracksOwnedRouteAndVerifiesFreshHandshake) {
   auto state = std::make_shared<FakeHelperState>();
   LinuxRouteIdAllocator allocator([] { return MakeId(1); });
   auto helper = std::make_shared<FakeHelper>(state, &allocator);
@@ -214,9 +239,53 @@ TEST(LinuxRouteAdaptersTest,
   std::string handle;
   std::string error;
 
-  EXPECT_FALSE(tunnel.Connect(Profile(), &handle, &error));
+  EXPECT_TRUE(tunnel.Connect(Profile(), &handle, &error));
   EXPECT_FALSE(handle.empty());
-  EXPECT_THAT(error, testing::HasSubstr("cannot verify"));
+  LinuxWireGuardRouteGateway gateway(helper);
+  LinuxWireGuardLeakProtection protection(helper);
+  GatewayConfig config;
+  ASSERT_TRUE(gateway.Start("route-1", Profile(), handle, &config, &error))
+      << error;
+  ASSERT_TRUE(protection.BindRoute("route-1", handle, config.proxy_rules,
+                                   &error))
+      << error;
+  ASSERT_TRUE(protection.AllowRoute("route-1", &error)) << error;
+  EXPECT_TRUE(helper->VerifyHandshake("route-1", handle, base::Seconds(1),
+                                      &error))
+      << error;
+  EXPECT_EQ(state->routes.size(), 1u);
+  EXPECT_TRUE(protection.BlockRoute("route-1", &error)) << error;
+  EXPECT_TRUE(gateway.Stop("route-1", &error)) << error;
+  EXPECT_TRUE(tunnel.Disconnect(handle, &error));
+  EXPECT_TRUE(state->routes.empty());
+}
+
+TEST(LinuxRouteAdaptersTest,
+     RejectsMissingRouteSpecificHandshakeAndCleansOwnedRoute) {
+  auto state = std::make_shared<FakeHelperState>();
+  state->handshake_verified = false;
+  LinuxRouteIdAllocator allocator([] { return MakeId(1); });
+  auto helper = std::make_shared<FakeHelper>(state, &allocator);
+  LinuxWireGuardTunnelBackend tunnel(helper);
+  std::string handle;
+  std::string error;
+
+  ASSERT_TRUE(tunnel.Connect(Profile(), &handle, &error)) << error;
+  EXPECT_FALSE(handle.empty());
+  LinuxWireGuardRouteGateway gateway(helper);
+  LinuxWireGuardLeakProtection protection(helper);
+  GatewayConfig config;
+  ASSERT_TRUE(gateway.Start("route-1", Profile(), handle, &config, &error))
+      << error;
+  ASSERT_TRUE(protection.BindRoute("route-1", handle, config.proxy_rules,
+                                   &error))
+      << error;
+  ASSERT_TRUE(protection.AllowRoute("route-1", &error)) << error;
+  EXPECT_FALSE(helper->VerifyHandshake("route-1", handle, base::Seconds(1),
+                                       &error));
+  EXPECT_THAT(error, testing::HasSubstr("handshake"));
+  EXPECT_TRUE(protection.BlockRoute("route-1", &error)) << error;
+  EXPECT_TRUE(gateway.Stop("route-1", &error)) << error;
   EXPECT_EQ(state->routes.size(), 1u);
   EXPECT_TRUE(tunnel.Disconnect(handle, &error));
   EXPECT_TRUE(state->routes.empty());
@@ -241,6 +310,12 @@ TEST(LinuxRouteAdaptersTest,
   EXPECT_EQ(manager.GetState("route-1"), RouteState::kFailed);
   EXPECT_FALSE(manager.GetGateway("route-1"));
   EXPECT_TRUE(state->routes.size() == 1u);
+  EXPECT_TRUE(std::ranges::any_of(state->calls, [](const auto& call) {
+    return call.first == "verify_handshake";
+  }));
+  EXPECT_TRUE(std::ranges::none_of(state->calls, [](const auto& call) {
+    return call.first == "gateway_start" || call.first == "allow";
+  }));
 
   state->fail_disconnect = false;
   EXPECT_TRUE(manager.StopRoute("route-1", &error)) << error;

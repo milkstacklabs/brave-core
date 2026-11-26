@@ -78,6 +78,15 @@ class FakeGateway final : public RouteGateway {
     return true;
   }
 
+  bool VerifyReadiness(std::string_view route_id,
+                       const RouteProfile&,
+                       std::string_view,
+                       const GatewayConfig&,
+                       std::string*) override {
+    state_->calls.push_back("gateway-verify:" + std::string(route_id));
+    return true;
+  }
+
  private:
   std::shared_ptr<BackendState> state_;
 };
@@ -136,6 +145,24 @@ class FailingBackendFactory final : public RouteBackendFactory {
     return nullptr;
   }
 };
+
+TEST(RouteBackendFactoryTest, ProductionFactoryIsPlatformScopedAndFailClosed) {
+  std::shared_ptr<RouteBackendFactory> factory =
+      CreateProductionRouteBackendFactory();
+  std::string error;
+  std::unique_ptr<RouteBackendBundle> bundle = factory->Create(&error);
+
+#if BUILDFLAG(IS_LINUX)
+  ASSERT_TRUE(bundle) << error;
+  EXPECT_TRUE(error.empty());
+  EXPECT_TRUE(bundle->tunnel);
+  EXPECT_TRUE(bundle->gateway);
+  EXPECT_TRUE(bundle->leak_protection);
+#else
+  EXPECT_FALSE(bundle);
+  EXPECT_NE(error.find("unavailable"), std::string::npos);
+#endif
+}
 
 class BrowserContextRouteOwnerTest : public testing::Test {
  protected:

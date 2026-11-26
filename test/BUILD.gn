@@ -1732,6 +1732,9 @@ test("brave_browser_tests") {
   }
 
   if (!is_android) {
+    sources += [
+      "//brave/content/browser/vpn_route/vpn_route_lifecycle_browsertest.cc",
+    ]
     deps += [
       "//brave/browser/ui/webui/brave_recap:browser_tests",
       "//chrome/browser/ui/test:dialog",

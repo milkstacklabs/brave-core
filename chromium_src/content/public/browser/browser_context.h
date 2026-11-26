@@ -35,6 +35,7 @@ using VpnRouteCompletionCallback =
   std::optional<std::string> GetVpnRouteForNavigation( \
       int root_frame_tree_node_id, const std::string& host, \
       bool is_top_level) const; \
+  bool IsVpnRouteReadyForNavigation(const std::string& route_id) const; \
   std::optional<std::string> GetVpnRoutePartitionNameForNavigation( \
       int root_frame_tree_node_id, const std::string& host, \
       bool is_top_level); \

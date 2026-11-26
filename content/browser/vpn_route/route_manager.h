@@ -60,6 +60,13 @@ class RouteGateway {
                      std::string_view tunnel_handle,
                      GatewayConfig* config,
                      std::string* error) = 0;
+  // Called only after the gateway is bound and leak protection is active.
+  // Implementations must not report readiness without route-bound proof.
+  virtual bool VerifyReadiness(std::string_view route_id,
+                               const RouteProfile& profile,
+                               std::string_view tunnel_handle,
+                               const GatewayConfig& config,
+                               std::string* error) = 0;
   virtual bool Stop(std::string_view route_id, std::string* error) = 0;
 };
 

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <optional>
 
 #include "base/check.h"
 #include "base/compiler_specific.h"
@@ -74,9 +75,11 @@ bool WaitFor(int fd, short events, base::TimeTicks deadline) {
   }
 }
 
-base::DictValue RequestFor(std::string_view op, std::string_view route) {
+base::DictValue RequestFor(std::string_view op,
+                           std::string_view route,
+                           int version = 1) {
   base::DictValue d;
-  d.Set("version", 1);
+  d.Set("version", version);
   d.Set("op", op);
   d.Set("route_id", route);
   return d;
@@ -295,8 +298,47 @@ bool LinuxRouteHelperClient::Connect(std::string_view id,
     return false;
   }
   route_it->second.tunnel_handle = *h;
+  if (const std::string* token = res.FindString("lifecycle_token")) {
+    route_it->second.lifecycle_token = *token;
+  }
   route_it->second.state = OwnershipState::kOwned;
   *handle = *h;
+  return true;
+}
+bool LinuxRouteHelperClient::VerifyHandshake(std::string_view id,
+                                              std::string_view handle,
+                                              base::TimeDelta timeout,
+                                              std::string* error) const {
+  if (!error) {
+    return false;
+  }
+  error->clear();
+  const RouteOwnership* route = FindOwnedRoute(id, error);
+  if (!route || route->tunnel_handle != handle) {
+    if (error->empty()) {
+      *error = "Linux helper tunnel handle does not match its owner";
+    }
+    return false;
+  }
+  constexpr base::TimeDelta kMaxHandshakeTimeout = base::Seconds(20);
+  if (route->lifecycle_token.empty() || timeout <= base::TimeDelta() ||
+      timeout > kMaxHandshakeTimeout) {
+    *error = "Linux helper does not support bounded route handshake checks";
+    return false;
+  }
+  auto request = RequestFor("verify_handshake", route->helper_route_id, 2);
+  request.Set("tunnel_handle", handle);
+  request.Set("lifecycle_token", route->lifecycle_token);
+  request.Set("timeout_ms", static_cast<int>(timeout.InMilliseconds()));
+  base::DictValue response;
+  if (!Request(std::move(request), &response, error)) {
+    return false;
+  }
+  const std::optional<bool> verified = response.FindBool("handshake_verified");
+  if (!verified || !*verified) {
+    *error = "Fresh WireGuard handshake was not verified for this route";
+    return false;
+  }
   return true;
 }
 bool LinuxRouteHelperClient::Disconnect(std::string_view id,

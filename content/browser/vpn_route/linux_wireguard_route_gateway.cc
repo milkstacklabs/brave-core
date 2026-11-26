@@ -4,6 +4,9 @@
 #include "brave/content/browser/vpn_route/linux_wireguard_route_gateway.h"
 
 #include <utility>
+
+#include "base/time/time.h"
+
 namespace content::vpn_route {
 LinuxWireGuardRouteGateway::LinuxWireGuardRouteGateway(
     std::shared_ptr<LinuxRouteHelperClient> h)
@@ -39,6 +42,29 @@ bool LinuxWireGuardRouteGateway::Start(std::string_view id,
   }
   routes_.insert(std::string(id));
   return true;
+}
+bool LinuxWireGuardRouteGateway::VerifyReadiness(
+    std::string_view id,
+    const RouteProfile&,
+    std::string_view handle,
+    const GatewayConfig& config,
+    std::string* error) {
+  if (!error) {
+    return false;
+  }
+  error->clear();
+  if (!routes_.contains(id) || !config.remote_dns ||
+      config.proxy_rules.empty()) {
+    *error = "Linux route gateway is not active and configured";
+    return false;
+  }
+  if (!helper_->VerifyHandshake(id, handle, base::Seconds(20), error)) {
+    return false;
+  }
+  // The route-specific handshake is necessary but insufficient. Keep
+  // readiness revoked until the authenticated egress verifier is provisioned.
+  *error = "cannot verify authenticated route-bound egress; route remains unready";
+  return false;
 }
 bool LinuxWireGuardRouteGateway::Stop(std::string_view id, std::string* error) {
   if (!error) {

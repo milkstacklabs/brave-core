@@ -24,6 +24,11 @@ class CONTENT_EXPORT LinuxWireGuardRouteGateway final : public RouteGateway {
              std::string_view,
              GatewayConfig*,
              std::string*) override;
+  bool VerifyReadiness(std::string_view,
+                       const RouteProfile&,
+                       std::string_view,
+                       const GatewayConfig&,
+                       std::string*) override;
   bool Stop(std::string_view, std::string*) override;
 
  private:

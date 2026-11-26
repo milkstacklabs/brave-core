@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "base/memory/raw_ptr.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "content/common/content_export.h"
 namespace content::vpn_route {
@@ -47,6 +48,10 @@ class CONTENT_EXPORT LinuxRouteHelperClient {
                std::string_view profile,
                std::string* handle,
                std::string* error) const;
+  bool VerifyHandshake(std::string_view route_id,
+                       std::string_view handle,
+                       base::TimeDelta timeout,
+                       std::string* error) const;
   bool Disconnect(std::string_view route_id, std::string* error) const;
   bool StartGateway(std::string_view route_id,
                     std::string_view handle,
@@ -71,6 +76,7 @@ class CONTENT_EXPORT LinuxRouteHelperClient {
   struct RouteOwnership {
     std::string helper_route_id;
     std::string tunnel_handle;
+    std::string lifecycle_token;
     OwnershipState state = OwnershipState::kUnverified;
   };
 

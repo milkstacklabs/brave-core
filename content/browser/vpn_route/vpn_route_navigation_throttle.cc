@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "base/location.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/public/browser/browser_context.h"
@@ -22,8 +23,10 @@ void VpnRouteNavigationThrottle::MaybeCreateAndAdd(
 }
 
 VpnRouteNavigationThrottle::VpnRouteNavigationThrottle(
-    NavigationThrottleRegistry& registry)
-    : NavigationThrottle(registry) {}
+    NavigationThrottleRegistry& registry,
+    base::TimeDelta readiness_timeout)
+    : NavigationThrottle(registry),
+      readiness_timeout_(readiness_timeout) {}
 
 NavigationThrottle::ThrottleCheckResult
 VpnRouteNavigationThrottle::WillStartRequest() {
@@ -61,12 +64,84 @@ VpnRouteNavigationThrottle::CheckPolicy() {
           .root()
           ->frame_tree_node_id()
           .GetUnsafeValue();
-  if (!web_contents->GetBrowserContext()->GetVpnRouteForNavigation(
-          root_frame_tree_node_id, std::string(handle->GetURL().host()),
-          handle->IsInMainFrame())) {
+  auto* browser_context = web_contents->GetBrowserContext();
+  auto route_id = browser_context->GetVpnRouteForNavigation(
+      root_frame_tree_node_id, std::string(handle->GetURL().host()),
+      handle->IsInMainFrame());
+  if (!route_id) {
     return PROCEED;
   }
-  return BLOCK_REQUEST;
+  if (browser_context->IsVpnRouteReadyForNavigation(*route_id)) {
+    return PROCEED;
+  }
+
+  pending_root_frame_tree_node_id_ = root_frame_tree_node_id;
+  pending_browser_context_scope_ =
+      reinterpret_cast<std::uintptr_t>(browser_context);
+  pending_route_id_ = *route_id;
+  readiness_deadline_ = base::TimeTicks::Now() + readiness_timeout_;
+  readiness_timer_.Start(FROM_HERE, base::Milliseconds(50), this,
+                         &VpnRouteNavigationThrottle::PollReadiness);
+  return DEFER;
+}
+
+void VpnRouteNavigationThrottle::PollReadiness() {
+  NavigationHandle* handle = navigation_handle();
+  WebContents* web_contents = handle ? handle->GetWebContents() : nullptr;
+  if (!web_contents || base::TimeTicks::Now() >= readiness_deadline_) {
+    CancelPendingNavigation();
+    return;
+  }
+  BrowserContext* browser_context = web_contents->GetBrowserContext();
+  if (reinterpret_cast<std::uintptr_t>(browser_context) !=
+      pending_browser_context_scope_) {
+    CancelPendingNavigation();
+    return;
+  }
+
+  FrameTreeNode* frame_tree_node =
+      FrameTreeNode::GloballyFindByID(handle->GetFrameTreeNodeId());
+  if (!frame_tree_node) {
+    CancelPendingNavigation();
+    return;
+  }
+  const int root_frame_tree_node_id =
+      frame_tree_node->frame_tree()
+          .root()
+          ->frame_tree_node_id()
+          .GetUnsafeValue();
+  if (root_frame_tree_node_id != pending_root_frame_tree_node_id_) {
+    CancelPendingNavigation();
+    return;
+  }
+
+  const auto current_route = browser_context->GetVpnRouteForNavigation(
+      root_frame_tree_node_id, std::string(handle->GetURL().host()),
+      handle->IsInMainFrame());
+  if (!current_route || *current_route != pending_route_id_) {
+    CancelPendingNavigation();
+    return;
+  }
+  if (browser_context->IsVpnRouteReadyForNavigation(pending_route_id_)) {
+    pending_route_id_.clear();
+    pending_browser_context_scope_ = 0;
+    pending_root_frame_tree_node_id_ = -1;
+    Resume();
+    return;
+  }
+
+  readiness_timer_.Start(FROM_HERE, base::Milliseconds(50), this,
+                         &VpnRouteNavigationThrottle::PollReadiness);
+}
+
+void VpnRouteNavigationThrottle::CancelPendingNavigation() {
+  pending_route_id_.clear();
+  pending_browser_context_scope_ = 0;
+  pending_root_frame_tree_node_id_ = -1;
+  readiness_timer_.Stop();
+  // A deferred request has not been sent. Cancel it instead of allowing any
+  // direct-network fallback when its route cannot be proven ready.
+  CancelDeferredNavigation(CANCEL);
 }
 
 }  // namespace content::vpn_route

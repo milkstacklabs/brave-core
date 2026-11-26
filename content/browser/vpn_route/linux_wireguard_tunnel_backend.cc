@@ -173,13 +173,7 @@ bool LinuxWireGuardTunnelBackend::Connect(const RouteProfile& p,
     return false;
   }
   route_by_handle_.emplace(*h, p.route_id);
-  // The v1 helper only reports successful interface setup. It does not expose
-  // a WireGuard handshake/connectivity result, so this backend must not allow
-  // RouteManager to publish the route as ready. Keep the handle so its
-  // fail-closed cleanup path can remove the helper resources.
-  *e = "Linux route helper v1 cannot verify WireGuard connectivity; route "
-       "remains unready";
-  return false;
+  return true;
 }
 bool LinuxWireGuardTunnelBackend::Disconnect(std::string_view h,
                                              std::string* e) {

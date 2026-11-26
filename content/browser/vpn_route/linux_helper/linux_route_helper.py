@@ -101,7 +101,25 @@ def parse_profile(data):
     if "PersistentKeepalive" in peer:
         lines.append("PersistentKeepalive = " + peer["PersistentKeepalive"])
     return dict(wg="\n".join(lines) + "\n", addresses=addresses, dns=dns,
-                endpoint=str(endpoint), port=port)
+                endpoint=str(endpoint), port=port,
+                peer_public_key=peer["PublicKey"])
+
+
+def parse_latest_handshake(output, expected_peer, not_before):
+    """Validate wg(8)'s latest-handshakes output for this fresh interface."""
+    rows = output.splitlines()
+    if len(rows) != 1:
+        raise RuntimeError("unexpected WireGuard peer handshake state")
+    fields = rows[0].split()
+    if len(fields) != 2 or fields[0] != expected_peer:
+        raise RuntimeError("WireGuard handshake peer does not match route")
+    try:
+        timestamp = int(fields[1])
+    except ValueError as e:
+        raise RuntimeError("invalid WireGuard handshake timestamp") from e
+    if timestamp <= 0 or timestamp < not_before:
+        raise RuntimeError("WireGuard handshake is missing or stale")
+    return timestamp
 
 
 def route_names():
@@ -121,6 +139,9 @@ def route_names():
 class Route:
     def __init__(self, rid, uid, gid, pid, profile):
         self.rid, self.uid, self.gid, self.owner_pid, self.p = rid, uid, gid, pid, profile
+        self.lifecycle_token = secrets.token_urlsafe(32)
+        self.created_at = None
+        self.cancelled = threading.Event()
         if not hasattr(os, "pidfd_open"):
             raise RuntimeError("Linux pidfd support is required")
         try:
@@ -167,6 +188,7 @@ class Route:
         self.nsrun(IP, "addr", "add", self.inside+"/30", "dev", self.vn)
         self.nsrun(IP, "link", "set", "lo", "up")
         self.nsrun(IP, "link", "add", "wg0", "type", "wireguard")
+        self.created_at = int(time.time())
         self.init_firewall()
         with tempfile.NamedTemporaryFile(mode="w", dir=RUNDIR, prefix="wg-", delete=False) as f:
             os.fchmod(f.fileno(), 0o600); f.write(self.p["wg"]); path=f.name
@@ -242,6 +264,7 @@ table ip {self.nat} {{ chain postrouting {{ type nat hook postrouting priority 1
             self.process=None
 
     def block(self):
+        self.cancelled.set()
         if self.created and self.fw:
             self.nsrun(NFT, "-f", "-", text=(
                 f"flush set inet {self.table} tunnel_ifaces\n"
@@ -262,6 +285,7 @@ table ip {self.nat} {{ chain postrouting {{ type nat hook postrouting priority 1
         self.allowed=True
 
     def cleanup(self):
+        self.cancelled.set()
         if self.created and self.fw: self.block()
         self.stop_gateway()
         if self.created:
@@ -275,6 +299,40 @@ table ip {self.nat} {{ chain postrouting {{ type nat hook postrouting priority 1
         if self.owner_pidfd is not None:
             os.close(self.owner_pidfd)
             self.owner_pidfd=None
+
+    def wait_for_handshake(self, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.cancelled.is_set():
+                raise RuntimeError("WireGuard handshake verification cancelled")
+            if (not self.bound or not self.allowed or not self.process or
+                    self.process.poll() is not None):
+                raise RuntimeError("route gateway or enforcement was revoked")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            result = self.nsrun(WG, "show", "wg0", "latest-handshakes",
+                                check=False, timeout=min(3, remaining))
+            if result.returncode:
+                raise RuntimeError("could not read route WireGuard handshake")
+            try:
+                parse_latest_handshake(result.stdout, self.p["peer_public_key"],
+                                       self.created_at)
+                if self.cancelled.is_set():
+                    raise RuntimeError(
+                        "WireGuard handshake verification cancelled")
+                if (not self.bound or not self.allowed or not self.process or
+                        self.process.poll() is not None):
+                    raise RuntimeError(
+                        "route gateway or enforcement was revoked")
+                return True
+            except RuntimeError as e:
+                if str(e) != "WireGuard handshake is missing or stale":
+                    raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self.cancelled.wait(min(0.25, remaining))
 
 
 def restore_forwarding_if_unused():
@@ -310,6 +368,22 @@ class State:
         op,rid=req.get("op"),req.get("route_id")
         if not isinstance(rid,str) or not 1<=len(rid)<=64 or not all(c.isascii() and (c.isalnum() or c in "._-") for c in rid):
             raise RuntimeError("invalid route ID")
+        if op == "verify_handshake":
+            with self.lock:
+                r = self.routes.get(rid)
+                if not r or r.owner_pid != pid:
+                    raise RuntimeError("route is not owned by this browser process")
+                if (req.get("tunnel_handle") != r.ns or
+                        req.get("lifecycle_token") != r.lifecycle_token):
+                    raise RuntimeError("route handshake lifecycle does not match")
+                if (not r.bound or not r.allowed or not r.process or
+                        r.process.poll() is not None):
+                    raise RuntimeError(
+                        "route gateway and enforcement are not active")
+            timeout = req.get("timeout_ms")
+            if type(timeout) is not int or not 1 <= timeout <= 20000:
+                raise RuntimeError("invalid handshake verification timeout")
+            return {"handshake_verified": r.wait_for_handshake(timeout / 1000)}
         with self.lock:
             r=self.routes.get(rid)
             if op in ("block", "disconnect") and not r: return {}
@@ -327,7 +401,8 @@ class State:
                         # Keep ownership state for a later disconnect/reaper retry.
                         pass
                     raise
-                return {"tunnel_handle":r.ns}
+                return {"tunnel_handle":r.ns,
+                        "lifecycle_token":r.lifecycle_token}
             if not r: raise RuntimeError("route not managed by helper")
             if r.owner_pid != pid: raise RuntimeError("route belongs to another browser process")
             if op=="gateway_start":
@@ -356,7 +431,16 @@ class Handler(socketserver.StreamRequestHandler):
             raw=self.rfile.readline(LIMIT+1)
             if not raw or len(raw)>LIMIT: raise RuntimeError("invalid request size")
             req=json.loads(raw)
-            if not isinstance(req,dict) or req.get("version")!=1: raise RuntimeError("unsupported IPC version")
+            if not isinstance(req,dict): raise RuntimeError("invalid request")
+            version, op = req.get("version"), req.get("op")
+            if type(version) is not int:
+                raise RuntimeError("unsupported IPC version")
+            if version == 1 and op == "verify_handshake":
+                raise RuntimeError("handshake verification requires protocol v2")
+            if version == 2 and op != "verify_handshake":
+                raise RuntimeError("protocol v2 only supports handshake verification")
+            if version not in (1, 2):
+                raise RuntimeError("unsupported IPC version")
             out={"ok":True,**STATE.request(req,uid,gid,pid)}
         except Exception as e:
             out={"ok":False,"error":str(e)[:200]}

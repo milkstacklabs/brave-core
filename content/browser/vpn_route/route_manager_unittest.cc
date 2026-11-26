@@ -78,9 +78,22 @@ class FakeGateway final : public RouteGateway {
     }
     return true;
   }
+  bool VerifyReadiness(std::string_view route_id,
+                      const RouteProfile&,
+                      std::string_view,
+                      const GatewayConfig&,
+                      std::string* error) override {
+    calls.push_back("verify:" + std::string(route_id));
+    if (fail_verify) {
+      *error = "simulated route verification failure";
+      return false;
+    }
+    return true;
+  }
 
   bool fail_start = false;
   bool fail_stop = false;
+  bool fail_verify = false;
   bool remote_dns = true;
   std::function<void()> on_stop;
   std::vector<std::string> calls;
@@ -226,6 +239,25 @@ TEST_F(RouteManagerTest, GatewayStartupFailureRollsBackTunnel) {
   EXPECT_EQ(tunnel_.calls.back(), "disconnect:tunnel-north");
   EXPECT_EQ(gateway_.calls.back(), "stop:north");
   EXPECT_TRUE(manager.StopRoute("north", &error)) << error;
+}
+
+TEST_F(RouteManagerTest,
+       ReadinessVerificationRunsAfterEnforcementAndFailsClosed) {
+  RouteManager manager(tunnel_, gateway_, leak_protection_);
+  gateway_.fail_verify = true;
+  std::string error;
+
+  EXPECT_FALSE(manager.StartRoute(Profile("north", "SE"), &error));
+  EXPECT_THAT(error, testing::HasSubstr("verification"));
+  EXPECT_EQ(manager.GetState("north"), RouteState::kFailed);
+  EXPECT_FALSE(manager.GetGateway("north"));
+  ASSERT_EQ(leak_protection_.calls.size(), 4u);
+  EXPECT_EQ(leak_protection_.calls[0], "block:north");
+  EXPECT_EQ(leak_protection_.calls[1], "bind:north");
+  EXPECT_EQ(leak_protection_.calls[2], "allow:north");
+  EXPECT_EQ(leak_protection_.calls[3], "block:north");
+  EXPECT_EQ(gateway_.calls[1], "verify:north");
+  EXPECT_EQ(gateway_.calls[2], "stop:north");
 }
 
 TEST_F(RouteManagerTest, BindFailureNeverAllowsOrPublishesGateway) {
