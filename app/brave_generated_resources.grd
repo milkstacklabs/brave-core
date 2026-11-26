@@ -1260,6 +1260,71 @@ Or change later at <ph name="SETTINGS_EXTENIONS_LINK">$2<ex>brave://settings/ext
         <message name="IDS_BRAVE_VPN_STATUS_LABEL_CONNECTED" desc="The text for vpn status label in connected">
           Connected
         </message>
+      </if>
+      <message name="IDS_BRAVE_VPN_ROUTE_TITLE" desc="Title of the per-tab VPN route toolbar popup">
+        Tab VPN
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_TOOLBAR_TOOLTIP" desc="Tooltip for the per-tab VPN route toolbar button">
+        Tab VPN routing
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_UNAVAILABLE" desc="Status when there are no provisioned per-tab VPN routes">
+        No VPN profiles are available
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_DISCONNECTED" desc="Status when per-tab VPN routing is disconnected">
+        Disconnected
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_CONNECTING" desc="Status while per-tab VPN route readiness is pending">
+        Connecting…
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_CONNECTED" desc="Status after per-tab VPN route readiness is verified">
+        Connected and ready
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_DISCONNECTING" desc="Status while disconnecting a per-tab VPN route">
+        Disconnecting…
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_ERROR" desc="Status when a per-tab VPN route fails">
+        Connection error
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_READINESS_ERROR" desc="Error when VPN route readiness has not been verified">
+        The VPN route is not ready. Retry or choose another location.
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_DISCONNECT_ERROR" desc="Error shown when a per-tab VPN route cannot be disconnected">
+        The VPN route could not be disconnected.
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_COUNTRY" desc="Label for the country selector in per-tab VPN routing">
+        Country
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_STORAGE_UNAVAILABLE" desc="Error when encrypted storage for per-tab VPN profiles is unavailable">
+        Secure VPN profile storage is unavailable.
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_STORAGE_READ_ERROR" desc="Error when saved per-tab VPN profiles cannot be read">
+        Saved VPN profiles could not be decrypted.
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_PROFILE_INVALID" desc="Error when a provisioned VPN profile is incomplete">
+        This VPN profile is missing required setup data.
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_PROFILE_WRITE_ERROR" desc="Error when a VPN profile cannot be encrypted or saved">
+        VPN profiles could not be securely saved.
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_PROFILE_OPERATION_IN_PROGRESS" desc="Error when a second VPN profile change is requested before the previous operation finishes">
+        Another VPN profile operation is still in progress.
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_CONNECT" desc="Button to connect the selected per-tab VPN route">
+        Connect
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_DISCONNECT" desc="Button to disconnect the selected per-tab VPN route">
+        Disconnect
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_RETRY" desc="Button to retry a failed per-tab VPN route">
+        Retry
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_REMOVE_PROFILE" desc="Button to remove a saved per-tab VPN profile">
+        Remove profile
+      </message>
+      <message name="IDS_BRAVE_VPN_ROUTE_REMOVE_ACTIVE_PROFILE_ERROR" desc="Error shown when removing a VPN profile that is currently active">
+        Disconnect this profile on all tabs before removing it.
+      </message>
+      <if expr="enable_brave_vpn">
         <message name="IDS_BRAVE_VPN_STATUS_LABEL_DISCONNECTING" desc="The text for vpn status label in disconnecting">
           Disconnecting...
         </message>

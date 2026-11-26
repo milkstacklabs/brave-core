@@ -18,6 +18,7 @@
 #include "base/files/scoped_file.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/time/time.h"
@@ -72,6 +73,26 @@ bool WaitFor(int fd, short events, base::TimeTicks deadline) {
       return false;
     }
     return false;
+  }
+}
+
+std::string HelperSocketError(int error) {
+  switch (error) {
+    case ENOENT:
+      return "Linux VPN helper socket is missing; the helper socket unit is "
+             "not installed or not active";
+    case EACCES:
+    case EPERM:
+      return "Linux VPN helper socket permission denied; check chromium-vpn "
+             "group membership and log out/in after installation";
+    case ECONNREFUSED:
+      return "Linux VPN helper socket refused the connection; check the "
+             "comntr-vpn-route-helper socket and service";
+    case ETIMEDOUT:
+      return "Linux VPN helper socket connection timed out";
+    default:
+      return "Linux VPN helper socket connection failed (errno " +
+             std::to_string(error) + ")";
   }
 }
 
@@ -174,6 +195,33 @@ LinuxRouteHelperClient::LinuxRouteHelperClient(LinuxRouteIdAllocator* allocator)
 
 LinuxRouteHelperClient::~LinuxRouteHelperClient() = default;
 
+bool LinuxRouteHelperClient::CreateMullvadProfile(
+    std::string_view account,
+    std::string_view country,
+    std::string* profile,
+    std::string* error) const {
+  if (!profile || !error) {
+    return false;
+  }
+  profile->clear();
+  auto request = RequestFor("mullvad_create", "mullvad-provision", 3);
+  request.Set("account", account);
+  request.Set("country", country);
+  base::DictValue response;
+  if (!Request(std::move(request), &response, error)) {
+    LOG(ERROR) << "Mullvad helper IPC failed: " << *error;
+    return false;
+  }
+  const std::string* result = response.FindString("profile");
+  if (!result || result->empty() || result->size() > 65536) {
+    *error = "Mullvad provisioning returned an invalid profile";
+    LOG(ERROR) << "Mullvad helper IPC returned an invalid profile response";
+    return false;
+  }
+  *profile = *result;
+  return true;
+}
+
 bool LinuxRouteHelperClient::Request(base::DictValue request,
                                      base::DictValue* response,
                                      std::string* error) const {
@@ -205,11 +253,7 @@ bool LinuxRouteHelperClient::Request(base::DictValue request,
       connect(fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
   if (connect_result && (errno == EINPROGRESS || errno == EAGAIN)) {
     if (!WaitFor(fd.get(), POLLOUT, deadline)) {
-      if (errno == ETIMEDOUT) {
-        *error = "Linux route helper IPC timed out";
-      } else {
-        *error = "Linux route helper service is unavailable";
-      }
+      *error = HelperSocketError(errno);
       return false;
     }
     int socket_error = 0;
@@ -221,7 +265,7 @@ bool LinuxRouteHelperClient::Request(base::DictValue request,
     }
   }
   if (connect_result) {
-    *error = "Linux route helper service is unavailable";
+    *error = HelperSocketError(errno);
     return false;
   }
   ucred peer = {};

@@ -38,6 +38,11 @@
 *.xtb   text eol=lf
 *.toml  text eol=lf
 
+# These generated unified diffs encode blank context with a trailing space.
+patches/content-browser-renderer_host-render_frame_host_impl.cc.patch whitespace=-blank-at-eol
+patches/content-browser-renderer_host-render_frame_host_manager.cc.patch whitespace=-blank-at-eol,-blank-at-eof
+patches/content-browser-renderer_host-navigation_request.cc.patch whitespace=-blank-at-eol
+
 .ci_features             text eol=lf linguist-language=ini
 .clang*                  text eol=lf
 .git-blame-ignore-revs   text eol=lf

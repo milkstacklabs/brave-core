@@ -34,7 +34,13 @@ class CONTENT_EXPORT BrowserContextRouteOwner {
   BrowserContextRouteOwner& operator=(const BrowserContextRouteOwner&) = delete;
 
   void StartRoute(RouteProfile profile, CompletionCallback callback);
+  void CreateMullvadProfile(std::string account,
+                            std::string country,
+                            CompletionCallback callback);
   void StopRoute(std::string route_id, CompletionCallback callback);
+  void GetRouteState(
+      std::string route_id,
+      base::OnceCallback<void(RouteState)> callback);
   void Shutdown(CompletionCallback callback = {});
 
  private:

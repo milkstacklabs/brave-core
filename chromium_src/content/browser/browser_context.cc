@@ -46,6 +46,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "services/network/public/mojom/cookie_manager.mojom.h"
 
 namespace content {
 namespace {
@@ -71,7 +72,7 @@ class VpnRouteTabObserver final : public WebContentsObserver {
 
 base::FilePath GetVpnRoutePartitionDomainPath() {
   return base::FilePath(FILE_PATH_LITERAL("Storage"))
-      .Append(FILE_PATH_LITERAL("extensions"))
+      .Append(FILE_PATH_LITERAL("ext"))
       .AppendASCII(vpn_route::kVpnRoutePartitionDomain);
 }
 
@@ -147,12 +148,19 @@ class VpnRouteOwnerData final : public base::SupportsUserData::Data {
             StoragePartition::REMOVE_DATA_MASK_ALL,
             /*filter_builder=*/nullptr,
             /*storage_key_policy_matcher=*/{},
-            /*cookie_deletion_filter=*/nullptr,
+            /*cookie_deletion_filter=*/
+            network::mojom::CookieDeletionFilter::New(),
             /*perform_storage_cleanup=*/true, base::Time(),
             base::Time::Max(), base::DoNothing());
       }
       tab_routes_.erase(route);
     }
+  }
+  std::optional<std::string> GetRouteForTab(int root_frame_tree_node_id) const {
+    auto route = tab_routes_.find(root_frame_tree_node_id);
+    return route == tab_routes_.end()
+               ? std::nullopt
+               : std::make_optional(route->second);
   }
   bool AssignRouteToTab(int root_frame_tree_node_id, std::string route_id) {
     auto current = tab_routes_.find(root_frame_tree_node_id);
@@ -264,12 +272,63 @@ void BrowserContext::StartVpnRoute(
   GetVpnRouteOwner(this).StartRoute(std::move(profile), std::move(callback));
 }
 
+void BrowserContext::StartVpnRoute(
+    std::string route_id,
+    std::string country_code,
+    std::string provider_config,
+    VpnRouteCompletionCallback callback) {
+  StartVpnRoute(vpn_route::RouteProfile{std::move(route_id),
+                                        std::move(country_code),
+                                        std::move(provider_config)},
+                std::move(callback));
+}
+
+void BrowserContext::CreateMullvadVpnRouteProfile(
+    std::string account_number,
+    std::string country_code,
+    VpnRouteCompletionCallback callback) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK(callback);
+  GetVpnRouteOwner(this).CreateMullvadProfile(
+      std::move(account_number), std::move(country_code),
+      std::move(callback));
+}
+
 void BrowserContext::StopVpnRoute(
     std::string route_id,
     VpnRouteCompletionCallback callback) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   CHECK(callback);
   GetVpnRouteOwner(this).StopRoute(std::move(route_id), std::move(callback));
+}
+
+void BrowserContext::GetVpnRouteState(
+    std::string route_id,
+    VpnRouteStateCallback callback) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK(callback);
+  GetVpnRouteOwner(this).GetRouteState(
+      std::move(route_id),
+      base::BindOnce(
+          [](VpnRouteStateCallback callback, vpn_route::RouteState state) {
+            VpnRouteState public_state = VpnRouteState::kBlocked;
+            switch (state) {
+              case vpn_route::RouteState::kBlocked:
+                public_state = VpnRouteState::kBlocked;
+                break;
+              case vpn_route::RouteState::kConnecting:
+                public_state = VpnRouteState::kConnecting;
+                break;
+              case vpn_route::RouteState::kReady:
+                public_state = VpnRouteState::kReady;
+                break;
+              case vpn_route::RouteState::kFailed:
+                public_state = VpnRouteState::kFailed;
+                break;
+            }
+            std::move(callback).Run(public_state);
+          },
+          std::move(callback)));
 }
 
 void BrowserContext::AssignVpnRouteToTab(int root_frame_tree_node_id,
@@ -312,6 +371,14 @@ void BrowserContext::ClearVpnRouteFromTab(int root_frame_tree_node_id) {
       FlushTabBackForwardCache(this, root_frame_tree_node_id);
     }
   }
+}
+
+std::optional<std::string> BrowserContext::GetVpnRouteAssignmentForTab(
+    int root_frame_tree_node_id) const {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  const auto* data = static_cast<const VpnRouteOwnerData*>(
+      GetUserData(&kVpnRouteOwnerUserDataKey));
+  return data ? data->GetRouteForTab(root_frame_tree_node_id) : std::nullopt;
 }
 
 void BrowserContext::SetVpnDestinationRoute(std::string host,

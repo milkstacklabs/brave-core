@@ -17,3 +17,20 @@ substitutions:
         \1 ||
                       BraveShouldUseLastSuccessfulUrl(render_frame_host_.get(),
                                                       dest_url_info.url)
+  - description: |-
+      Avoid deriving SiteInfo for a history destination SiteInstance that belongs
+      to a different per-tab StoragePartition after route reassignment.
+    regex:
+      re_pattern: |-
+        ([ ]*)return dest_instance->IsSuitableForUrlInfo\(dest_url_info\);
+      replace: |-
+        \1// A history entry may retain a SiteInstance from before per-tab
+        \1// StoragePartition reassignment. Avoid deriving SiteInfo in its old
+        \1// BrowsingInstance; the caller must select a compatible instance.
+        \1if (dest_url_info.storage_partition_config &&
+        \1    *dest_url_info.storage_partition_config !=
+        \1        dest_instance->GetSecurityPrincipal()
+        \1            .GetStoragePartitionConfig()) {
+        \1  return false;
+        \1}
+        \1return dest_instance->IsSuitableForUrlInfo(dest_url_info);

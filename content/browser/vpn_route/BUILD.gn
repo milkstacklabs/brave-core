@@ -12,6 +12,8 @@ source_set("unit_tests") {
 
   sources = [
     "browser_context_route_owner_unittest.cc",
+    "mac_route_backend.cc",
+    "mac_route_backend_unittest.cc",
     "route_manager_unittest.cc",
     "vpn_route_navigation_throttle_unittest.cc",
   ]

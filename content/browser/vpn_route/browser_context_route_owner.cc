@@ -97,6 +97,24 @@ class BrowserContextRouteOwner::Runtime {
     return {success, std::move(error)};
   }
 
+  std::pair<bool, std::string> CreateMullvadProfile(std::string account,
+                                                    std::string country) {
+    if (!base::FeatureList::IsEnabled(features::kPerTabVpnRoutingDev)) {
+      return {false, "per-tab VPN routing development feature is disabled"};
+    }
+#if BUILDFLAG(IS_LINUX)
+    LinuxRouteHelperClient helper;
+    std::string profile;
+    std::string error;
+    if (!helper.CreateMullvadProfile(account, country, &profile, &error)) {
+      return {false, std::move(error)};
+    }
+    return {true, std::move(profile)};
+#else
+    return {false, "Mullvad profile provisioning is unavailable"};
+#endif
+  }
+
   std::pair<bool, std::string> Stop(std::string route_id) {
     if (!manager_) {
       return {true, std::string()};
@@ -104,6 +122,10 @@ class BrowserContextRouteOwner::Runtime {
     std::string error;
     const bool success = manager_->StopRoute(route_id, &error);
     return {success, std::move(error)};
+  }
+
+  RouteState GetState(std::string route_id) const {
+    return manager_ ? manager_->GetState(route_id) : RouteState::kBlocked;
   }
 
   std::pair<bool, std::string> Shutdown() {
@@ -177,6 +199,22 @@ void BrowserContextRouteOwner::StartRoute(RouteProfile profile,
                          weak_factory_.GetWeakPtr(), std::move(callback))));
 }
 
+void BrowserContextRouteOwner::CreateMullvadProfile(
+    std::string account,
+    std::string country,
+    CompletionCallback callback) {
+  if (shutting_down_) {
+    Reply(std::move(callback),
+          {false, "BrowserContext VPN route owner is shutting down"});
+    return;
+  }
+  runtime_.AsyncCall(&Runtime::CreateMullvadProfile)
+      .WithArgs(std::move(account), std::move(country))
+      .Then(base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&BrowserContextRouteOwner::Complete,
+                         weak_factory_.GetWeakPtr(), std::move(callback))));
+}
+
 void BrowserContextRouteOwner::StopRoute(std::string route_id,
                                          CompletionCallback callback) {
   if (shutting_down_) {
@@ -189,6 +227,21 @@ void BrowserContextRouteOwner::StopRoute(std::string route_id,
       .Then(base::BindPostTaskToCurrentDefault(
           base::BindOnce(&BrowserContextRouteOwner::Complete,
                          weak_factory_.GetWeakPtr(), std::move(callback))));
+}
+
+void BrowserContextRouteOwner::GetRouteState(
+    std::string route_id,
+    base::OnceCallback<void(RouteState)> callback) {
+  if (!callback) {
+    return;
+  }
+  if (shutting_down_) {
+    std::move(callback).Run(RouteState::kBlocked);
+    return;
+  }
+  runtime_.AsyncCall(&Runtime::GetState)
+      .WithArgs(std::move(route_id))
+      .Then(base::BindPostTaskToCurrentDefault(std::move(callback)));
 }
 
 void BrowserContextRouteOwner::Shutdown(CompletionCallback callback) {

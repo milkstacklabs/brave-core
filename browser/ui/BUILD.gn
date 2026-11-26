@@ -37,6 +37,22 @@ import("//components/gcm_driver/config.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 import("//third_party/widevine/cdm/widevine.gni")
 
+source_set("vpn_route_ui_model") {
+  sources = [
+    "vpn_route/vpn_route_profile_store.cc",
+    "vpn_route/vpn_route_profile_store.h",
+    "vpn_route/vpn_route_ui_model.cc",
+    "vpn_route/vpn_route_ui_model.h",
+  ]
+  deps = [
+    "//base",
+    "//components/os_crypt/async/browser",
+    "//components/os_crypt/async/common",
+    "//components/prefs",
+    "//content/public/browser",
+  ]
+}
+
 source_set("ui") {
   visibility = [
     ":browser_tests",
@@ -146,6 +162,7 @@ source_set("ui") {
     "//media",
     "//ui/base/unowned_user_data",
   ]
+  deps += [ ":vpn_route_ui_model" ]
 
   if (toolkit_views) {
     deps += [
@@ -204,6 +221,8 @@ source_set("ui") {
   sources = [
     "brave_scheme_utils.cc",
     "brave_scheme_utils.h",
+    "vpn_route/browser_context_vpn_route_client.cc",
+    "vpn_route/browser_context_vpn_route_client.h",
     "toolbar/brave_location_bar_model_delegate.cc",
     "toolbar/brave_location_bar_model_delegate.h",
     "webui/brave_adblock_internals_ui.cc",
@@ -1067,6 +1086,7 @@ source_set("ui") {
     "//components/optimization_guide/core:features",
     "//components/optimization_guide/optimization_guide_internals/webui:url_constants",
     "//components/prefs",
+    "//components/os_crypt/async/browser",
     "//components/qr_code_generator:bitmap_generator",
     "//components/resources:components_resources_grit",
     "//components/search_engines",
@@ -1179,6 +1199,10 @@ source_set("ui") {
 
   if (toolkit_views) {
     sources += [
+      "views/toolbar/vpn_route_bubble.cc",
+      "views/toolbar/vpn_route_bubble.h",
+      "views/toolbar/vpn_route_button.cc",
+      "views/toolbar/vpn_route_button.h",
       "views/infobars/brave_confirm_infobar.cc",
       "views/infobars/brave_confirm_infobar.h",
       "views/infobars/brave_infobar_container_view.cc",
@@ -1627,6 +1651,8 @@ source_set("unit_tests") {
       "brave_layout_constants_unittest.cc",
       "brave_scheme_utils_unittest.cc",
       "managed_ui_unittest.cc",
+      "vpn_route/vpn_route_profile_store_unittest.cc",
+      "vpn_route/vpn_route_ui_model_unittest.cc",
       "tabs/brave_tab_prefs_unittest.cc",
       "views/side_panel/side_panel_web_ui_view_unittest.cc",
     ]
@@ -1634,6 +1660,7 @@ source_set("unit_tests") {
       ":brave_tab_prefs",
       ":ui",
       ":ui_features",
+      ":vpn_route_ui_model",
       "//base/test:test_support",
       "//brave/browser/ui/tabs:tabs_public",
       "//brave/components/constants",
@@ -1642,6 +1669,8 @@ source_set("unit_tests") {
       "//chrome/browser/ui/tabs:features",
       "//chrome/common:constants",
       "//components/javascript_dialogs",
+      "//components/os_crypt/async/browser",
+      "//components/os_crypt/async/browser:test_support",
       "//components/policy/core/common",
       "//components/policy/core/common:common_constants",
       "//components/prefs:test_support",
@@ -1676,6 +1705,27 @@ source_set("unit_tests") {
       ]
     }
   }
+}
+
+test("vpn_route_ui_tests") {
+  testonly = true
+  sources = [
+    "vpn_route/vpn_route_profile_store_unittest.cc",
+    "vpn_route/vpn_route_ui_model_unittest.cc",
+  ]
+  deps = [
+    ":vpn_route_ui_model",
+    "//base",
+    "//base/test:test_support",
+    "//components/os_crypt/async/browser",
+    "//components/os_crypt/async/browser:test_support",
+    "//components/prefs",
+    "//components/prefs:test_support",
+    "//content/public/browser",
+    "//testing/gtest",
+    "//testing/gtest:gtest_main",
+    "//ui/base",
+  ]
 }
 
 source_set("browser_tests") {

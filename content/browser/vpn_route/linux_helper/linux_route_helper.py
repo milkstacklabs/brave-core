@@ -15,12 +15,94 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 IP, WG, NFT = "/usr/sbin/ip", "/usr/bin/wg", "/usr/sbin/nft"
 SOCKET = "/run/comntr-vpn-route.sock"
 RUNDIR = Path("/run/comntr-vpn-route")
 LIMIT = 1 << 20
+MULLVAD_RELAYS_URL = "https://api.mullvad.net/public/relays/wireguard/v1/"
+MULLVAD_WG_URL = "https://api.mullvad.net/wg/"
+
+
+def _mullvad_request(url, *, data=None, headers=None):
+    request = urllib.request.Request(url, data=data, headers=headers or {})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = response.read(4 * 1024 * 1024 + 1)
+        if len(body) > 4 * 1024 * 1024:
+            raise RuntimeError("Mullvad response exceeded the size limit")
+        return body
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Mullvad API returned HTTP {e.code}") from e
+    except (OSError, ValueError) as e:
+        raise RuntimeError("Mullvad API request failed") from e
+
+
+def create_mullvad_profile(account, country):
+    """Register a new WireGuard key with Mullvad and return its profile."""
+    if (not isinstance(account, str) or len(account) != 16 or
+            not account.isascii() or not account.isdigit()):
+        raise RuntimeError("Mullvad account number must contain 16 digits")
+    if (not isinstance(country, str) or len(country) != 2 or
+            not country.isascii() or not country.isalpha()):
+        raise RuntimeError("country must be a two-letter code")
+    country = country.lower()
+    try:
+        private_key = run([WG, "genkey"]).stdout.strip()
+        public_key = run([WG, "pubkey"], text=private_key + "\n").stdout.strip()
+        if (len(base64.b64decode(private_key, validate=True)) != 32 or
+                len(base64.b64decode(public_key, validate=True)) != 32):
+            raise ValueError()
+    except (RuntimeError, ValueError) as e:
+        raise RuntimeError("could not generate WireGuard key") from e
+
+    data = urllib.parse.urlencode(
+        {"account": account, "pubkey": public_key}).encode()
+    addresses = _mullvad_request(
+        MULLVAD_WG_URL, data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        addresses = addresses.decode("ascii").strip()
+    except UnicodeError as e:
+        raise RuntimeError("Mullvad returned an invalid WireGuard address") from e
+    try:
+        parsed_addresses = [str(ipaddress.ip_interface(value.strip()))
+                            for value in addresses.split(",")]
+    except ValueError as e:
+        raise RuntimeError("Mullvad returned an invalid WireGuard address") from e
+
+    try:
+        relays = json.loads(_mullvad_request(MULLVAD_RELAYS_URL))
+    except (ValueError, TypeError) as e:
+        raise RuntimeError("Mullvad returned an invalid relay list") from e
+    eligible = []
+    for entry in relays.get("countries", []):
+        if entry.get("code", "").lower() != country:
+            continue
+        for city in entry.get("cities", []):
+            for relay in city.get("relays", []):
+                if relay.get("active", True):
+                    eligible.append(relay)
+    if not eligible:
+        raise RuntimeError("no active Mullvad relay for the selected country")
+    relay = secrets.choice(eligible)
+    try:
+        endpoint = ipaddress.IPv4Address(relay["ipv4_addr_in"])
+        peer_key = relay.get("public_key", relay.get("pubkey"))
+        if len(base64.b64decode(peer_key, validate=True)) != 32:
+            raise ValueError()
+    except (KeyError, TypeError, ValueError) as e:
+        raise RuntimeError("Mullvad returned an invalid relay") from e
+    return (f"[Interface]\nPrivateKey = {private_key}\n"
+            f"Address = {', '.join(parsed_addresses)}\nDNS = 10.64.0.1\n\n"
+            f"[Peer]\nPublicKey = {peer_key}\n"
+            f"Endpoint = {endpoint}:51820\n"
+            "AllowedIPs = 0.0.0.0/0, ::/0\n"
+            "PersistentKeepalive = 25\n")
 
 
 def run(argv, text=None, check=True, timeout=30):
@@ -366,6 +448,14 @@ class State:
                         pass
     def request(self, req, uid, gid, pid):
         op,rid=req.get("op"),req.get("route_id")
+        if op == "mullvad_create":
+            if not isinstance(rid, str) or rid != "mullvad-provision":
+                raise RuntimeError("invalid Mullvad provisioning request")
+            account = req.get("account")
+            country = req.get("country")
+            if not isinstance(account, str) or not isinstance(country, str):
+                raise RuntimeError("invalid Mullvad provisioning request")
+            return {"profile": create_mullvad_profile(account, country)}
         if not isinstance(rid,str) or not 1<=len(rid)<=64 or not all(c.isascii() and (c.isalnum() or c in "._-") for c in rid):
             raise RuntimeError("invalid route ID")
         if op == "verify_handshake":
@@ -421,6 +511,7 @@ class State:
 STATE=State()
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
+        op = "unknown"
         try:
             pid,uid,gid=struct.unpack("3i",self.connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
             if uid==0 or uid!=STATE.allowed_uid: raise RuntimeError("unauthorized helper client")
@@ -433,18 +524,32 @@ class Handler(socketserver.StreamRequestHandler):
             req=json.loads(raw)
             if not isinstance(req,dict): raise RuntimeError("invalid request")
             version, op = req.get("version"), req.get("op")
+            print(f"VPN helper request received: op={op!r}",
+                  file=sys.stderr, flush=True)
             if type(version) is not int:
                 raise RuntimeError("unsupported IPC version")
             if version == 1 and op == "verify_handshake":
                 raise RuntimeError("handshake verification requires protocol v2")
             if version == 2 and op != "verify_handshake":
                 raise RuntimeError("protocol v2 only supports handshake verification")
-            if version not in (1, 2):
+            if version == 3 and op != "mullvad_create":
+                raise RuntimeError("protocol v3 only supports Mullvad provisioning")
+            if version not in (1, 2, 3):
                 raise RuntimeError("unsupported IPC version")
             out={"ok":True,**STATE.request(req,uid,gid,pid)}
         except Exception as e:
+            # Log only the operation and exception type. Request bodies can
+            # contain account credentials and generated WireGuard keys.
+            print(f"VPN helper request failed: op={op!r} "
+                  f"error_type={type(e).__name__}", file=sys.stderr, flush=True)
             out={"ok":False,"error":str(e)[:200]}
-        self.wfile.write((json.dumps(out,separators=(",",":"))+"\n").encode())
+        try:
+            self.wfile.write((json.dumps(out,separators=(",",":"))+"\n").encode())
+            print(f"VPN helper response sent: op={op!r} ok={out['ok']}",
+                  file=sys.stderr, flush=True)
+        except OSError as e:
+            print(f"VPN helper response write failed: op={op!r} "
+                  f"error_type={type(e).__name__}", file=sys.stderr, flush=True)
 
 class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads=True

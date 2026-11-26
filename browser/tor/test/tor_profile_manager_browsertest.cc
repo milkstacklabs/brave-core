@@ -5,11 +5,19 @@
 
 #include "brave/browser/tor/tor_profile_manager.h"
 
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "base/files/file_path.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
+#include "brave/content/browser/vpn_route/route_manager.h"
 #include "brave/browser/brave_browser_process.h"
 #include "brave/browser/tor/tor_profile_service_factory.h"
 #include "brave/components/brave_ads/buildflags/buildflags.h"
@@ -47,14 +55,24 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/storage_partition.h"
+#include "content/public/browser/storage_partition_config.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/common/content_client.h"
+#include "content/public/common/content_features.h"
+#include "content/public/common/referrer.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "extensions/buildflags/buildflags.h"
 #include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "ui/base/page_transition_types.h"
 
 #if BUILDFLAG(ENABLE_BRAVE_ADS)
 #include "brave/browser/brave_ads/ads_service_factory.h"
@@ -75,6 +93,55 @@
 #endif
 
 namespace {
+
+class TorRouteTestTunnelBackend final
+    : public content::vpn_route::TunnelBackend {
+ public:
+  bool Connect(const content::vpn_route::RouteProfile&,
+               std::string* tunnel_handle,
+               std::string*) override {
+    *tunnel_handle = "tor-browser-test-only";
+    return true;
+  }
+
+  bool Disconnect(std::string_view, std::string*) override { return true; }
+};
+
+class TorRouteTestGateway final : public content::vpn_route::RouteGateway {
+ public:
+  bool Start(std::string_view,
+             const content::vpn_route::RouteProfile&,
+             std::string_view,
+             content::vpn_route::GatewayConfig* config,
+             std::string*) override {
+    config->proxy_rules = "socks5://127.0.0.1:1";
+    config->remote_dns = true;
+    return true;
+  }
+
+  bool VerifyReadiness(std::string_view,
+                       const content::vpn_route::RouteProfile&,
+                       std::string_view,
+                       const content::vpn_route::GatewayConfig&,
+                       std::string*) override {
+    return true;
+  }
+
+  bool Stop(std::string_view, std::string*) override { return true; }
+};
+
+class TorRouteTestLeakProtection final
+    : public content::vpn_route::LeakProtection {
+ public:
+  bool BlockRoute(std::string_view, std::string*) override { return true; }
+  bool BindRoute(std::string_view,
+                 std::string_view,
+                 std::string_view,
+                 std::string*) override {
+    return true;
+  }
+  bool AllowRoute(std::string_view, std::string*) override { return true; }
+};
 
 BrowserWindowInterface* SwitchToTorProfile(Profile* parent_profile,
                                            TorLauncherFactory* factory,
@@ -155,6 +222,104 @@ class TorProfileManagerTest : public InProcessBrowserTest {
  protected:
   network::TestURLLoaderFactory test_url_loader_factory_;
 };
+
+class TorProfileManagerVpnRouteTest : public TorProfileManagerTest {
+ protected:
+  void SetUp() override {
+    feature_list_.InitAndEnableFeature(features::kPerTabVpnRoutingDev);
+    TorProfileManagerTest::SetUp();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(TorProfileManagerVpnRouteTest,
+                       ReadyRoutePolicyCannotReplaceTorPartitionOrProxy) {
+  testing::Mock::AllowLeak(GetTorLauncherFactory());
+  EXPECT_CALL(*GetTorLauncherFactory(), IsTorConnected)
+      .WillRepeatedly(testing::Return(false));
+  BrowserWindowInterface* tor_browser =
+      SwitchToTorProfile(browser()->GetProfile(), GetTorLauncherFactory());
+  ASSERT_TRUE(tor_browser);
+  Profile* tor_profile = tor_browser->GetProfile();
+  ASSERT_TRUE(tor_profile->IsTor());
+  content::WebContents* tor_contents =
+      tor_browser->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(tor_contents);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(tor_browser, GURL("chrome://version/")));
+  const int root_id = tor_contents->GetPrimaryMainFrame()
+                          ->GetFrameTreeNodeId()
+                          .GetUnsafeValue();
+
+  TorRouteTestTunnelBackend tunnel;
+  TorRouteTestGateway gateway;
+  TorRouteTestLeakProtection leak_protection;
+  content::vpn_route::RouteManager route_manager(
+      tunnel, gateway, leak_protection,
+      reinterpret_cast<std::uintptr_t>(tor_profile));
+  std::string error;
+  ASSERT_TRUE(route_manager.StartRoute(
+      {.route_id = "tor-conflict",
+       .country_code = "ZZ",
+       .provider_config = "browser-test-only"},
+      &error))
+      << error;
+  tor_profile->AssignVpnRouteToTab(root_id, "tor-conflict");
+  ASSERT_TRUE(tor_profile->IsVpnRouteReadyForNavigation("tor-conflict"));
+  const GURL tor_url("http://tor-conflict.test/");
+  ASSERT_EQ(tor_contents->GetBrowserContext(), tor_profile);
+  ASSERT_TRUE(tor_contents->GetBrowserContext()->IsTor());
+  ASSERT_EQ(tor_profile->GetVpnRouteForNavigation(
+                root_id, std::string(tor_url.host()),
+                /*is_top_level=*/true),
+            "tor-conflict");
+  const GURL previously_committed_url = tor_contents->GetLastCommittedURL();
+  content::TestNavigationObserver navigation_observer(tor_contents);
+  tor_contents->GetController().LoadURL(
+      tor_url, content::Referrer(), ui::PAGE_TRANSITION_TYPED, std::string());
+  navigation_observer.Wait();
+  EXPECT_FALSE(navigation_observer.last_navigation_succeeded());
+  EXPECT_NE(tor_contents->GetLastCommittedURL(), tor_url);
+  EXPECT_EQ(tor_contents->GetLastCommittedURL(), previously_committed_url);
+  EXPECT_EQ(tor_profile->GetVpnRouteForNavigation(
+                root_id, std::string(tor_url.host()),
+                /*is_top_level=*/true),
+            "tor-conflict");
+
+  const auto tor_partition =
+      content::StoragePartitionConfig::CreateDefault(tor_profile);
+  EXPECT_EQ(tor_contents->GetPrimaryMainFrame()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig(),
+            tor_partition);
+
+  // Initialize the actual default Tor NetworkContext and inspect the same
+  // browser-client configuration hook used by StoragePartitionImpl.
+  auto* tor_storage_partition = tor_profile->GetStoragePartition(tor_partition);
+  tor_storage_partition->GetNetworkContext();
+  EXPECT_TRUE(tor_storage_partition->IsNetworkContextInitialized());
+  auto params = network::mojom::NetworkContextParams::New();
+  auto cert_verifier_params =
+      cert_verifier::mojom::CertVerifierCreationParams::New();
+  content::GetContentClientForTesting()
+      ->browser()
+      ->ConfigureNetworkContextParams(
+          tor_profile, /*in_memory=*/true, base::FilePath(), params.get(),
+          cert_verifier_params.get());
+  EXPECT_EQ(params->tor_mode, network::mojom::TorMode::kEnabled);
+  EXPECT_FALSE(params->system_proxy_resolver.is_valid());
+  // A routed NetworkContext would discard this profile proxy update channel
+  // and install the fake route's SOCKS5 config. Tor must keep its own channel.
+  EXPECT_TRUE(params->proxy_config_client_receiver.is_valid());
+  std::string stop_error;
+  ASSERT_TRUE(route_manager.StopRoute("tor-conflict", &stop_error))
+      << stop_error;
+  ui_test_utils::BrowserDestroyedObserver destroyed_observer(tor_browser);
+  TorProfileManager::CloseTorProfileWindows(tor_profile);
+  destroyed_observer.Wait();
+}
 
 class MockWebContentsDelegate : public content::WebContentsDelegate {
  public:

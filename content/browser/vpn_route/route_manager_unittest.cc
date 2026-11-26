@@ -14,6 +14,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "content/public/common/content_features.h"
 #include "net/proxy_resolution/proxy_config.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace content::vpn_route {
@@ -307,7 +308,9 @@ TEST_F(RouteManagerTest, StopDoesNotTearDownWhenBlockingFails) {
   EXPECT_EQ(manager.GetState("north"), RouteState::kFailed);
   EXPECT_FALSE(manager.GetGateway("north"));
   EXPECT_FALSE(RouteManager::GetReadyGatewayForNetworkContext(0, "north"));
-  EXPECT_TRUE(gateway_.calls.back() == "start:north");
+  ASSERT_EQ(gateway_.calls.size(), 2u);
+  EXPECT_EQ(gateway_.calls[0], "start:north");
+  EXPECT_EQ(gateway_.calls[1], "verify:north");
   EXPECT_TRUE(tunnel_.calls.back() == "connect:north");
   leak_protection_.fail_block = false;
   EXPECT_TRUE(manager.StopRoute("north", &error)) << error;

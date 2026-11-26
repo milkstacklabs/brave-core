@@ -17,6 +17,7 @@
 #include "base/test/task_environment.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/threading/thread_restrictions.h"
 #include "brave/content/browser/vpn_route/route_manager.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_throttle.h"
@@ -62,8 +63,8 @@ class MutableMockNavigationHandle final : public MockNavigationHandle {
 
 class ReadyTunnelBackend final : public TunnelBackend {
  public:
-  ReadyTunnelBackend(WaitableEvent* connect_started = nullptr,
-                     WaitableEvent* continue_connect = nullptr)
+  ReadyTunnelBackend(base::WaitableEvent* connect_started = nullptr,
+                     base::WaitableEvent* continue_connect = nullptr)
       : connect_started_(connect_started),
         continue_connect_(continue_connect) {}
 
@@ -72,6 +73,7 @@ class ReadyTunnelBackend final : public TunnelBackend {
                std::string*) override {
     if (connect_started_) {
       connect_started_->Signal();
+      base::ScopedAllowBaseSyncPrimitivesForTesting allow_wait;
       continue_connect_->Wait();
     }
     *tunnel_handle = "fake-tunnel";
@@ -80,8 +82,8 @@ class ReadyTunnelBackend final : public TunnelBackend {
   bool Disconnect(std::string_view, std::string*) override { return true; }
 
  private:
-  raw_ptr<WaitableEvent> connect_started_ = nullptr;
-  raw_ptr<WaitableEvent> continue_connect_ = nullptr;
+  raw_ptr<base::WaitableEvent> connect_started_ = nullptr;
+  raw_ptr<base::WaitableEvent> continue_connect_ = nullptr;
 };
 
 class ReadyRouteGateway final : public RouteGateway {
@@ -117,19 +119,25 @@ class ReadyLeakProtection final : public LeakProtection {
   bool AllowRoute(std::string_view, std::string*) override { return true; }
 };
 
+void IncrementCounter(int* counter) {
+  ++*counter;
+}
+
+void RecordCancel(int* cancel_count,
+                  NavigationThrottle::ThrottleAction* cancel_action,
+                  NavigationThrottle::ThrottleCheckResult result) {
+  ++*cancel_count;
+  *cancel_action = result.action();
+}
+
 void ObserveDeferredThrottle(NavigationThrottle& throttle,
                              int* resume_count,
                              int* cancel_count,
                              NavigationThrottle::ThrottleAction* cancel_action) {
   throttle.set_resume_callback_for_testing(
-      base::BindRepeating([resume_count]() { ++*resume_count; }));
+      base::BindRepeating(&IncrementCounter, resume_count));
   throttle.set_cancel_deferred_navigation_callback_for_testing(
-      base::BindRepeating(
-          [cancel_count, cancel_action](
-              NavigationThrottle::ThrottleCheckResult result) {
-            ++*cancel_count;
-            *cancel_action = result.action();
-          }));
+      base::BindRepeating(&RecordCancel, cancel_count, cancel_action));
 }
 
 std::unique_ptr<RouteManager> CreateReadyRouteManager(
@@ -255,12 +263,15 @@ TEST_F(VpnRouteNavigationThrottleTest,
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(features::kPerTabVpnRoutingDev);
 
-  WaitableEvent connect_started(WaitableEvent::ResetPolicy::MANUAL,
-                                WaitableEvent::InitialState::NOT_SIGNALED);
-  WaitableEvent continue_connect(WaitableEvent::ResetPolicy::MANUAL,
-                                WaitableEvent::InitialState::NOT_SIGNALED);
-  WaitableEvent route_started(WaitableEvent::ResetPolicy::MANUAL,
-                              WaitableEvent::InitialState::NOT_SIGNALED);
+  base::WaitableEvent connect_started(
+      base::WaitableEvent::ResetPolicy::MANUAL,
+      base::WaitableEvent::InitialState::NOT_SIGNALED);
+  base::WaitableEvent continue_connect(
+      base::WaitableEvent::ResetPolicy::MANUAL,
+      base::WaitableEvent::InitialState::NOT_SIGNALED);
+  base::WaitableEvent route_started(
+      base::WaitableEvent::ResetPolicy::MANUAL,
+      base::WaitableEvent::InitialState::NOT_SIGNALED);
   ReadyTunnelBackend tunnel(&connect_started, &continue_connect);
   ReadyRouteGateway gateway;
   ReadyLeakProtection leak_protection;

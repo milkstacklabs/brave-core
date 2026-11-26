@@ -31,6 +31,9 @@ class SidePanelButton;
 class TabStripComboButton;
 class ToolbarButton;
 class WalletButton;
+namespace brave {
+class VpnRouteButton;
+}
 
 class BraveToolbarView : public ToolbarView,
                          public ProfileAttributesStorage::Observer {
@@ -132,6 +135,7 @@ class BraveToolbarView : public ToolbarView,
 #endif
 
   raw_ptr<ScreenshotButton> screenshot_button_ = nullptr;
+  raw_ptr<brave::VpnRouteButton> vpn_route_button_ = nullptr;
   BooleanPrefMember show_screenshot_button_;
 
   BooleanPrefMember show_wallet_button_;

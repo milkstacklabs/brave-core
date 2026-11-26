@@ -4,6 +4,7 @@ import importlib.util
 import threading
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("linux_route_helper", __file__.replace("_unittest.py", ".py"))
 HELPER = importlib.util.module_from_spec(SPEC)
@@ -42,6 +43,60 @@ class ProfileParserTest(unittest.TestCase):
     def test_rejects_unknown_sections_and_settings(self):
         with self.assertRaises(RuntimeError):
             HELPER.parse_profile(PROFILE.replace("[Peer]", "[Unknown]"))
+
+
+class MullvadProvisioningTest(unittest.TestCase):
+    def test_helper_protocol_returns_only_profile_not_account(self):
+        state = HELPER.State()
+        with mock.patch.object(HELPER, "create_mullvad_profile",
+                               return_value=PROFILE) as provision:
+            result = state.request({
+                "op": "mullvad_create",
+                "route_id": "mullvad-provision",
+                "account": "1234567890123456",
+                "country": "se",
+            }, 1000, 1000, 123)
+        self.assertEqual(result, {"profile": PROFILE})
+        provision.assert_called_once_with("1234567890123456", "se")
+
+    def test_creates_profile_from_registered_key_and_selected_relay(self):
+        relay_list = {
+            "countries": [{
+                "code": "se",
+                "cities": [{
+                    "relays": [{
+                        "active": True,
+                        "ipv4_addr_in": "198.51.100.8",
+                        "public_key": KEY,
+                    }]
+                }],
+            }]
+        }
+        with mock.patch.object(
+                HELPER, "run",
+                side_effect=[
+                    SimpleNamespace(stdout=KEY),
+                    SimpleNamespace(stdout=KEY),
+                ]) as run, mock.patch.object(
+                    HELPER, "_mullvad_request",
+                    side_effect=[
+                        b"10.64.0.2/32, fd00::2/128",
+                        __import__("json").dumps(relay_list).encode(),
+                    ]) as request:
+            profile = HELPER.create_mullvad_profile("1234567890123456", "SE")
+        self.assertIn(f"PrivateKey = {KEY}", profile)
+        self.assertIn("Address = 10.64.0.2/32, fd00::2/128", profile)
+        self.assertIn("Endpoint = 198.51.100.8:51820", profile)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn(b"account=1234567890123456", request.call_args_list[0].kwargs["data"])
+
+    def test_rejects_invalid_account_and_country_before_network(self):
+        with mock.patch.object(HELPER, "_mullvad_request") as request:
+            for account, country in (("123", "se"), ("1234567890123456", "swe")):
+                with self.subTest(account=account, country=country):
+                    with self.assertRaises(RuntimeError):
+                        HELPER.create_mullvad_profile(account, country)
+            request.assert_not_called()
 
 
 class HandshakeEvidenceTest(unittest.TestCase):

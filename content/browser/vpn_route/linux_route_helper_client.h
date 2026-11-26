@@ -48,6 +48,10 @@ class CONTENT_EXPORT LinuxRouteHelperClient {
                std::string_view profile,
                std::string* handle,
                std::string* error) const;
+  bool CreateMullvadProfile(std::string_view account,
+                            std::string_view country,
+                            std::string* profile,
+                            std::string* error) const;
   bool VerifyHandshake(std::string_view route_id,
                        std::string_view handle,
                        base::TimeDelta timeout,

@@ -313,9 +313,18 @@ TEST(LinuxRouteAdaptersTest,
   EXPECT_TRUE(std::ranges::any_of(state->calls, [](const auto& call) {
     return call.first == "verify_handshake";
   }));
-  EXPECT_TRUE(std::ranges::none_of(state->calls, [](const auto& call) {
-    return call.first == "gateway_start" || call.first == "allow";
-  }));
+  const auto gateway_start = std::ranges::find_if(
+      state->calls, [](const auto& call) { return call.first == "gateway_start"; });
+  const auto allow = std::ranges::find_if(
+      state->calls, [](const auto& call) { return call.first == "allow"; });
+  const auto verify = std::ranges::find_if(
+      state->calls,
+      [](const auto& call) { return call.first == "verify_handshake"; });
+  ASSERT_NE(gateway_start, state->calls.end());
+  ASSERT_NE(allow, state->calls.end());
+  ASSERT_NE(verify, state->calls.end());
+  EXPECT_LT(gateway_start, verify);
+  EXPECT_LT(allow, verify);
 
   state->fail_disconnect = false;
   EXPECT_TRUE(manager.StopRoute("route-1", &error)) << error;

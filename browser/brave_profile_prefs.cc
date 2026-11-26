@@ -16,6 +16,7 @@
 #include "brave/browser/ui/bookmark/brave_bookmark_prefs.h"
 #include "brave/browser/ui/focus_mode/focus_mode_prefs.h"
 #include "brave/browser/ui/omnibox/brave_omnibox_client_impl.h"
+#include "brave/browser/ui/vpn_route/vpn_route_profile_store.h"
 #include "brave/common/pref_names.h"
 #include "brave/components/ai_chat/core/common/buildflags/buildflags.h"
 #include "brave/components/brave_account/prefs.h"
@@ -421,6 +422,7 @@ void RegisterProfilePrefsForMigration(
 }
 
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+  VpnRouteProfileStore::RegisterProfilePrefs(registry);
   brave_shields::BraveShieldsWebContentsObserver::RegisterProfilePrefs(
       registry);
 

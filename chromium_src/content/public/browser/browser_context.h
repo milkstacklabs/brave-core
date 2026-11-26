@@ -17,8 +17,17 @@ namespace vpn_route {
 struct RouteProfile;
 }  // namespace vpn_route
 
+enum class VpnRouteState {
+  kBlocked,
+  kConnecting,
+  kReady,
+  kFailed,
+};
+
 using VpnRouteCompletionCallback =
     base::OnceCallback<void(bool success, std::string error)>;
+using VpnRouteStateCallback =
+    base::OnceCallback<void(VpnRouteState state)>;
 }  // namespace content
 
 #define IsOffTheRecord                \
@@ -26,11 +35,22 @@ using VpnRouteCompletionCallback =
   virtual bool IsAIChatAgent() const; \
   void StartVpnRoute(vpn_route::RouteProfile profile, \
                      VpnRouteCompletionCallback callback); \
+  void StartVpnRoute(std::string route_id, \
+                     std::string country_code, \
+                     std::string provider_config, \
+                     VpnRouteCompletionCallback callback); \
+  void CreateMullvadVpnRouteProfile(std::string account_number, \
+                                    std::string country_code, \
+                                    VpnRouteCompletionCallback callback); \
   void StopVpnRoute(std::string route_id, \
                     VpnRouteCompletionCallback callback); \
+  void GetVpnRouteState(std::string route_id, \
+                        VpnRouteStateCallback callback); \
   void AssignVpnRouteToTab(int root_frame_tree_node_id, \
                            std::string route_id); \
   void ClearVpnRouteFromTab(int root_frame_tree_node_id); \
+  std::optional<std::string> GetVpnRouteAssignmentForTab( \
+      int root_frame_tree_node_id) const; \
   void SetVpnDestinationRoute(std::string host, std::string route_id); \
   std::optional<std::string> GetVpnRouteForNavigation( \
       int root_frame_tree_node_id, const std::string& host, \

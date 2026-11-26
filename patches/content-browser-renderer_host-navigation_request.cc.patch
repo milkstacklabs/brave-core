@@ -1,8 +1,16 @@
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 11a7090c8f9badbe3e09f43d70622477f4709306..ab5faddafb13a4692df50a0b439f7d0761c418f3 100644
+index 11a7090c8f9ba..871d554805ac6 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -4117,6 +4117,9 @@ void NavigationRequest::OnRequestRedirected(
+@@ -148,6 +148,7 @@
+ #include "content/public/browser/site_isolation_policy.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/storage_partition_config.h"
++#include "brave/content/browser/vpn_route/route_manager.h"
+ #include "content/public/browser/tracing_support.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/weak_document_ptr.h"
+@@ -4117,6 +4118,9 @@ void NavigationRequest::OnRequestRedirected(
    }
  
    common_params_->referrer->url = GURL(redirect_info.new_referrer);
@@ -12,7 +20,32 @@ index 11a7090c8f9badbe3e09f43d70622477f4709306..ab5faddafb13a4692df50a0b439f7d07
    common_params_->referrer = Referrer::SanitizeForRequest(
        common_params_->url, *common_params_->referrer);
  
-@@ -6531,7 +6534,10 @@ void NavigationRequest::OnStartChecksComplete(
+@@ -5150,6 +5154,24 @@ UrlInfo NavigationRequest::GetUrlInfo() {
+         GetProcessSelectionUserData().GetSafeRef());
+   }
+ 
++  BrowserContext* browser_context =
++      frame_tree_node_->navigator().controller().GetBrowserContext();
++  if (!browser_context->IsTor() &&
++      !current_instance->IsFixedStoragePartition() && !parent) {
++    FrameTreeNode* root = frame_tree_node_->frame_tree().root();
++    auto partition_name =
++        browser_context->GetVpnRoutePartitionNameForNavigation(
++            root->frame_tree_node_id().GetUnsafeValue(),
++            std::string(GetURL().host()),
++            frame_tree_node_->IsOutermostMainFrame());
++    if (partition_name) {
++      url_info_init.WithStoragePartitionConfig(
++          StoragePartitionConfig::Create(
++              browser_context, vpn_route::kVpnRoutePartitionDomain,
++              *partition_name,
++              /*in_memory=*/true));
++    }
++  }
+   return UrlInfo(url_info_init);
+ }
+ 
+@@ -6531,7 +6553,10 @@ void NavigationRequest::OnStartChecksComplete(
    bool is_visible = GetWebContents() &&
                      GetWebContents()->GetVisibility() == Visibility::VISIBLE;
  

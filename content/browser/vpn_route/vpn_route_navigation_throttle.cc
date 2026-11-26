@@ -9,6 +9,8 @@
 #include "base/location.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
+#include "content/browser/renderer_host/navigation_request.h"
+#include "brave/content/browser/vpn_route/route_manager.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
@@ -71,6 +73,28 @@ VpnRouteNavigationThrottle::CheckPolicy() {
   if (!route_id) {
     return PROCEED;
   }
+
+  // A ready route is not sufficient if this navigation is forced to use a
+  // different NetworkContext. Tor and fixed-partition navigations retain their
+  // own partition in NavigationRequest::GetUrlInfo(); proceeding would send
+  // route-bound traffic through Tor or the profile proxy instead of the
+  // assigned gateway.
+  NavigationRequest* navigation_request =
+      frame_tree_node->navigation_request();
+  if (browser_context->IsTor()) {
+    return CANCEL;
+  }
+  if (navigation_request) {
+    const UrlInfo url_info = navigation_request->GetUrlInfo();
+    const bool selected_vpn_partition =
+        url_info.storage_partition_config &&
+        url_info.storage_partition_config->partition_domain() ==
+            kVpnRoutePartitionDomain;
+    if (url_info.storage_partition_config && !selected_vpn_partition) {
+      return CANCEL;
+    }
+  }
+
   if (browser_context->IsVpnRouteReadyForNavigation(*route_id)) {
     return PROCEED;
   }

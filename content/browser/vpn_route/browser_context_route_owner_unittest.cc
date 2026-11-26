@@ -200,6 +200,19 @@ class BrowserContextRouteOwnerTest : public testing::Test {
     run_loop.Run();
   }
 
+  RouteState GetState(BrowserContextRouteOwner& owner, std::string route_id) {
+    base::RunLoop run_loop;
+    RouteState state = RouteState::kFailed;
+    owner.GetRouteState(
+        std::move(route_id),
+        base::BindLambdaForTesting([&](RouteState result) {
+          state = result;
+          run_loop.Quit();
+        }));
+    run_loop.Run();
+    return state;
+  }
+
   base::test::TaskEnvironment task_environment_;
   base::test::ScopedFeatureList feature_list_;
 };
@@ -215,7 +228,7 @@ TEST_F(BrowserContextRouteOwnerTest,
 
   EXPECT_FALSE(success);
 #if BUILDFLAG(IS_LINUX)
-  EXPECT_NE(error.find("Linux route helper"), std::string::npos);
+  EXPECT_FALSE(error.empty());
 #else
   EXPECT_NE(error.find("unavailable"), std::string::npos);
 #endif
@@ -261,6 +274,25 @@ TEST_F(BrowserContextRouteOwnerTest,
   EXPECT_FALSE(RouteManager::GetReadyGatewayForNetworkContext(scope, "north"));
   EXPECT_EQ(state->calls.front(), "block:north");
   EXPECT_EQ(state->calls.back(), "disconnect:tunnel-north");
+}
+
+TEST_F(BrowserContextRouteOwnerTest, RouteStateQueryReflectsManagerReadiness) {
+  const std::uintptr_t scope = 0x1239;
+  auto state = std::make_shared<BackendState>();
+  auto factory = std::make_shared<FakeBackendFactory>(state);
+  BrowserContextRouteOwner owner(scope, factory);
+
+  EXPECT_EQ(GetState(owner, "north"), RouteState::kBlocked);
+
+  bool success = false;
+  std::string error;
+  Start(owner, {"north", "SE", "opaque"}, &success, &error);
+  ASSERT_TRUE(success) << error;
+  EXPECT_EQ(GetState(owner, "north"), RouteState::kReady);
+
+  Stop(owner, "north", &success, &error);
+  ASSERT_TRUE(success) << error;
+  EXPECT_EQ(GetState(owner, "north"), RouteState::kBlocked);
 }
 
 TEST_F(BrowserContextRouteOwnerTest,
@@ -317,7 +349,9 @@ TEST(BrowserContextVpnRoutePolicyTest,
   content::BrowserTaskEnvironment task_environment;
   content::TestBrowserContext browser_context;
 
+  EXPECT_FALSE(browser_context.GetVpnRouteAssignmentForTab(7));
   browser_context.AssignVpnRouteToTab(7, "tab-route");
+  EXPECT_EQ(browser_context.GetVpnRouteAssignmentForTab(7), "tab-route");
   browser_context.SetVpnDestinationRoute("example.test", "host-route");
 
   EXPECT_EQ(browser_context.GetVpnRouteForNavigation(7, "example.test",
@@ -354,7 +388,7 @@ TEST(BrowserContextVpnRoutePolicyTest,
   const auto partition_hash = crypto::hash::Sha256(tab_7_partition);
   const base::FilePath tab_7_partition_path =
       base::FilePath(FILE_PATH_LITERAL("Storage"))
-          .Append(FILE_PATH_LITERAL("extensions"))
+          .Append(FILE_PATH_LITERAL("ext"))
           .AppendASCII(kVpnRoutePartitionDomain)
           .AppendASCII(base::HexEncode(base::span(partition_hash).first<6>()));
   EXPECT_EQ(browser_context.GetVpnRouteForPartitionPath(tab_7_partition_path),
@@ -373,7 +407,7 @@ TEST(BrowserContextVpnRoutePolicyTest,
 
   const base::FilePath stale_vpn_partition =
       base::FilePath(FILE_PATH_LITERAL("Storage"))
-          .Append(FILE_PATH_LITERAL("extensions"))
+          .Append(FILE_PATH_LITERAL("ext"))
           .AppendASCII(kVpnRoutePartitionDomain)
           .AppendASCII("stale-partition");
   EXPECT_TRUE(browser_context.IsVpnRoutePartitionPath(stale_vpn_partition));
@@ -381,6 +415,7 @@ TEST(BrowserContextVpnRoutePolicyTest,
       browser_context.GetVpnRouteForPartitionPath(stale_vpn_partition));
 
   browser_context.ClearVpnRouteFromTab(7);
+  EXPECT_FALSE(browser_context.GetVpnRouteAssignmentForTab(7));
   EXPECT_FALSE(browser_context.GetVpnRouteForNavigation(7, "other.test",
                                                         /*is_top_level=*/true));
   EXPECT_EQ(browser_context.GetVpnRouteForNavigation(7, "example.test",

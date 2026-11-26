@@ -5,6 +5,14 @@
 
 substitutions:
   - description: |
+      Include VPN route partition identifiers for UrlInfo selection.
+    regex:
+      re_pattern: '(#include "content/public/browser/storage_partition_config.h")'
+      replace: |-
+        \1
+        #include "brave/content/browser/vpn_route/route_manager.h"
+
+  - description: |
       Hide the referrer on redirect in `NavigationRequest::OnRequestRedirected`
     regex:
       re_pattern:
@@ -14,6 +22,32 @@ substitutions:
           GetContentClient()->browser()->MaybeHideReferrer(
               browser_context, common_params_->url,
               GetTopDocumentGURL(frame_tree_node_), &common_params_->referrer);
+
+  - description: |
+      Select the route partition in Chromium's raw UrlInfo implementation so
+      navigation setup and its later partition selection use the same context.
+    regex:
+      re_pattern: '(  return UrlInfo\(url_info_init\);)'
+      replace: |2-
+          BrowserContext* browser_context =
+              frame_tree_node_->navigator().controller().GetBrowserContext();
+          if (!browser_context->IsTor() &&
+              !current_instance->IsFixedStoragePartition() && !parent) {
+            FrameTreeNode* root = frame_tree_node_->frame_tree().root();
+            auto partition_name =
+                browser_context->GetVpnRoutePartitionNameForNavigation(
+                    root->frame_tree_node_id().GetUnsafeValue(),
+                    std::string(GetURL().host()),
+                    frame_tree_node_->IsOutermostMainFrame());
+            if (partition_name) {
+              url_info_init.WithStoragePartitionConfig(
+                  StoragePartitionConfig::Create(
+                      browser_context, vpn_route::kVpnRoutePartitionDomain,
+                      *partition_name,
+                      /*in_memory=*/true));
+            }
+          }
+        \1
 
   - description: |
       Hide the referrer in `NavigationRequest::OnStartChecksComplete`

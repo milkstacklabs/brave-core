@@ -30,6 +30,7 @@
 #include "brave/browser/ui/views/tabs/vertical_tab_utils.h"
 #include "brave/browser/ui/views/toolbar/bookmark_button.h"
 #include "brave/browser/ui/views/toolbar/side_panel_button.h"
+#include "brave/browser/ui/views/toolbar/vpn_route_button.h"
 #include "brave/browser/ui/views/workspaces/workspaces_bubble_controller.h"
 #include "brave/browser/workspaces/features.h"
 #include "brave/components/ai_chat/core/common/buildflags/buildflags.h"
@@ -53,8 +54,11 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_divider.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "components/tabs/public/tab_interface.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
+#include "content/public/common/content_features.h"
 #include "components/bookmarks/common/bookmark_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "ui/base/hit_test.h"
@@ -429,6 +433,14 @@ void BraveToolbarView::Init() {
     screenshot_button_->SetVisible(show_screenshot_button_.GetValue());
   }
 
+  if (base::FeatureList::IsEnabled(
+          features::kPerTabVpnRoutingDev)) {
+    vpn_route_button_ = AddChildViewAt(
+        std::make_unique<brave::VpnRouteButton>(browser()),
+        *GetIndexOf(app_menu_button_) - 1);
+    SetBraveButtonFlexBehavior(vpn_route_button_);
+  }
+
 #if BUILDFLAG(ENABLE_BRAVE_VPN)
   if (brave_vpn::BraveVpnServiceFactory::GetForProfile(profile)) {
     brave_vpn_ = AddChildViewAt(std::make_unique<BraveVPNButton>(browser()),
@@ -512,6 +524,16 @@ void BraveToolbarView::OnProfileWasRemoved(const base::FilePath& profile_path,
 
 void BraveToolbarView::Update(content::WebContents* tab) {
   ToolbarView::Update(tab);
+  if (vpn_route_button_) {
+    // ToolbarView::Update(nullptr) is used for non-tab refreshes too. Resolve
+    // that sentinel to the selected tab instead of clearing the VPN client's
+    // WebContents and making profile setup appear unavailable.
+    if (!tab) {
+      tabs::TabInterface* active_tab = browser_->GetActiveTabInterface();
+      tab = active_tab ? active_tab->GetContents() : nullptr;
+    }
+    vpn_route_button_->SetWebContents(tab);
+  }
 
   // Decide whether to show the bookmark button
   UpdateBookmarkVisibility();
